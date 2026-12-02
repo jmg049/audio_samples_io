@@ -247,11 +247,9 @@ pub mod python;
 #[cfg(feature = "resampling")]
 use std::num::NonZeroU32;
 #[cfg(any(feature = "wav", feature = "flac"))]
-use std::{
-    any::TypeId,
-    fs::File,
-    io::{BufReader, BufWriter},
-};
+use std::{any::TypeId, io::BufWriter};
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+use std::{fs::File, io::BufReader};
 use std::{
     io::{Read, Seek, Write},
     path::Path,
