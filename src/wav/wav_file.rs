@@ -1187,18 +1187,7 @@ pub(crate) fn open_wav_data(path: &Path) -> AudioIOResult<(BaseAudioInfo, u64, F
 #[cfg(any(unix, windows))]
 pub(crate) fn wav_header_of(file: &File, len: u64) -> AudioIOResult<(BaseAudioInfo, u64)> {
     let mut prefix = [0u8; HEADER_READ_BYTES];
-    let mut filled = 0;
-    while filled < HEADER_READ_BYTES {
-        let n = crate::fastio::FileAt {
-            file,
-            offset: filled as u64,
-        }
-        .read(&mut prefix[filled..])?;
-        if n == 0 {
-            break;
-        }
-        filled += n;
-    }
+    let filled = crate::fastio::read_full(&mut crate::fastio::FileAt { file, offset: 0 }, &mut prefix)?;
     wav_header_from(&prefix[..filled], file, len)
 }
 

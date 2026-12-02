@@ -237,6 +237,104 @@ impl<R: io::Read + io::Seek> io::Seek for StreamReader<R> {
     }
 }
 
+/// Fill `buf` unless the source ends or fails; returns the bytes read and the failure.
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[inline]
+fn fill<R: io::Read + ?Sized>(reader: &mut R, buf: &mut [u8]) -> (usize, io::Result<()>) {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+            Err(e) => return (filled, Err(e)),
+        }
+    }
+    (filled, Ok(()))
+}
+
+/// Read until `buf` is full or the source ends; returns the bytes read.
+#[cfg(any(feature = "wav", feature = "flac"))]
+pub(crate) fn read_full<R: io::Read + ?Sized>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let (filled, result) = fill(reader, buf);
+    result.map(|()| filled)
+}
+
+/// Fill `buf`, a number of frames of `frame_bytes`, from `leftover`, then from `reader`. Returns the bytes of
+/// the whole frames read, which is less than asked only at the end of the source. Bytes read but not
+/// returned, of a frame cut short or before a failure, go back to `leftover`.
+#[cfg(any(feature = "wav", feature = "aiff"))]
+#[inline]
+pub(crate) fn read_whole_frames<R: io::Read>(
+    reader: &mut R,
+    leftover: &mut Vec<u8>,
+    buf: &mut [u8],
+    frame_bytes: usize,
+) -> io::Result<usize> {
+    // Nearly every read is this one, so the rest is kept out of line.
+    let first = if leftover.is_empty() {
+        match reader.read(buf) {
+            Ok(n) if n == buf.len() => return Ok(n),
+            first => first,
+        }
+    } else {
+        Ok(0)
+    };
+    read_rest_of_frames(reader, leftover, buf, frame_bytes, first)
+}
+
+/// [`read_whole_frames`] after its first read, which returned `first`.
+#[cfg(any(feature = "wav", feature = "aiff"))]
+#[cold]
+#[inline(never)]
+fn read_rest_of_frames<R: io::Read>(
+    reader: &mut R,
+    leftover: &mut Vec<u8>,
+    buf: &mut [u8],
+    frame_bytes: usize,
+    first: io::Result<usize>,
+) -> io::Result<usize> {
+    let mut filled = match first {
+        Ok(n) => n,
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => 0,
+        Err(e) => return Err(e),
+    };
+    let kept = leftover.len().min(buf.len());
+    if kept > 0 {
+        buf[..kept].copy_from_slice(&leftover[..kept]);
+        leftover.drain(..kept);
+        filled = kept;
+    }
+    let (more, result) = fill(reader, &mut buf[filled..]);
+    filled += more;
+    let whole = if result.is_ok() {
+        filled - filled % frame_bytes
+    } else {
+        0
+    };
+    leftover.splice(..0, buf[whole..filled].iter().copied());
+    result.map(|()| whole)
+}
+
+/// Read into `header` until it holds `needed` bytes; false if the source ends first. Reads 4 KiB at
+/// a time, so it may hold more.
+#[cfg(any(feature = "wav", feature = "aiff"))]
+pub(crate) fn extend_header<R: io::Read>(reader: &mut R, header: &mut Vec<u8>, needed: usize) -> io::Result<bool> {
+    while header.len() < needed {
+        let len = header.len();
+        header.resize(len + 4096, 0);
+        let result = reader.read(&mut header[len..]);
+        header.truncate(len + result.as_ref().map_or(0, |&n| n));
+        match result {
+            Ok(0) => return Ok(false),
+            Ok(_) => {},
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
 /// Set how many threads a file transfer or decode may use, in place of the default cap and of
 /// `AUDIO_SAMPLES_IO_THREADS`. `Some(1)` keeps everything on the calling thread. `None` returns to
 /// the default. Transfers already running keep the threads they have.

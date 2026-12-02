@@ -7,6 +7,10 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - WAV: `WavFile::open` rejected files larger than 2 GiB.
 - `open_streamed_dyn` opens AIFF files.
+- WAV and AIFF streamed readers lost part of a frame when the source returned fewer bytes than asked, as a `BufReader` does. A file could lose frames and have its channels swapped from there on. This affects `read_frames_into`, `samples()`, `frames()` and `windows()`, with and without `Seek`.
+- WAV, AIFF and FLAC streamed readers open and read sources that return a few bytes at a time, and retry interrupted reads.
+- After a failed read or seek, the streamed readers' position matches the next frame read. WAV and AIFF `read_frames_into` can be repeated without losing data.
+- AIFF: `StreamedAiffFile::new_forward_only` could read the unused bytes before the samples as audio when the `SSND` offset is not zero.
 
 ## 0.4.0
 

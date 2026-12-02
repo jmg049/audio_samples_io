@@ -16,6 +16,7 @@ use audio_samples::{AudioSamples, ConvertFrom, ConvertTo, I24, traits::StandardS
 use crate::{
     ReadSeek,
     error::{AudioIOError, AudioIOResult},
+    fastio::read_full,
     flac::{
         FlacFileInfo,
         constants::FLAC_MARKER,
@@ -261,20 +262,6 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     }
 }
 
-/// Read until `buf` is full or the source ends; returns the bytes read.
-fn read_up_to<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        match reader.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {},
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(filled)
-}
-
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
 impl<R: std::io::Read> StreamedFlacFile<R> {
@@ -304,10 +291,12 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         self.read_buf.resize(cap, 0);
 
         // Read more bytes.
-        let n = self
-            .reader
-            .read(&mut self.read_buf[self.buf_end..])
-            .map_err(AudioIOError::from)?;
+        let n = loop {
+            match self.reader.read(&mut self.read_buf[self.buf_end..]) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {},
+                result => break result.map_err(AudioIOError::from)?,
+            }
+        };
 
         if n == 0 {
             self.reader_exhausted = true;
@@ -339,6 +328,9 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
             // more than moving a few bytes. Without a known frame size, at least the sync code.
             let wanted = (self.stream_info.max_frame_size as usize).max(2);
             if self.buf_end - self.buf_start < wanted && !self.reader_exhausted {
+                self.refill_buf()?;
+            }
+            while self.buf_end - self.buf_start < 2 && !self.reader_exhausted {
                 self.refill_buf()?;
             }
 
@@ -444,7 +436,11 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
                 self.pending_start += take;
                 filled += take;
             } else {
-                if !self.decode_next_into_scratch()? {
+                // Samples taken before a failure are passed, so the position follows them.
+                if !self
+                    .decode_next_into_scratch()
+                    .inspect_err(|_| self.current_frame += filled)?
+                {
                     break;
                 }
                 let block = self.scratch[0].len();
@@ -543,7 +539,8 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
                 self.pending_start += take;
             } else {
                 // Decode another frame.
-                match self.decode_next_frame()? {
+                // Samples taken before a failure are passed, so the position follows them.
+                match self.decode_next_frame().inspect_err(|_| self.current_frame += filled)? {
                     true => {
                         // pending refreshed; loop will drain it.
                     },
@@ -630,7 +627,7 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
             let at = lo.1 + estimate.min(hi - lo.1 - 1);
 
             self.reader.seek(SeekFrom::Start(at)).map_err(AudioIOError::from)?;
-            let n = read_up_to(&mut self.reader, &mut probe).map_err(AudioIOError::from)?;
+            let n = read_full(&mut self.reader, &mut probe).map_err(AudioIOError::from)?;
             let found = (0..n.saturating_sub(1)).find_map(|i| {
                 if probe[i] != 0xFF || (probe[i + 1] & 0xFC) != 0xF8 {
                     return None;
@@ -797,7 +794,15 @@ impl<R: ReadSeek> AudioStreamReader for StreamedFlacFile<R> {
         };
         // ... or, when that is far away, one found by bisecting the file.
         let start = if target - known.0 > 8 * block && self.stream_info.total_samples > 0 {
-            self.bisect_for_frame(target, known)?
+            match self.bisect_for_frame(target, known) {
+                Ok(start) => start,
+                Err(e) => {
+                    // Back to the end of the buffered bytes, where the next refill reads.
+                    let end = self.buf_file_offset + self.buf_end as u64;
+                    self.reader.seek(SeekFrom::Start(end)).map_err(AudioIOError::from)?;
+                    return Err(e);
+                },
+            }
         } else {
             known
         };

@@ -17,6 +17,7 @@ use non_empty_slice::NonEmptyVec;
 use crate::{
     ReadSeek,
     error::{AudioIOError, AudioIOResult, ErrorPosition},
+    fastio::{extend_header, read_full, read_whole_frames},
     traits::{AudioFileMetadata, AudioInfoMarker, AudioStreamRead, AudioStreamReader},
     types::{BaseAudioInfo, FileType, ValidatedSampleType},
     wav::{
@@ -99,12 +100,9 @@ pub struct StreamedWavFile<R> {
     current_frame: usize,
     /// Reusable byte buffer for reading
     byte_buffer: Vec<u8>,
-    /// Audio-payload bytes already read into the header-scan buffer past the
-    /// `data` chunk's 8-byte header, while probing for more chunk headers.
-    /// [`new`](Self::new) discards these (it seeks back to the exact data
-    /// start instead); [`new_forward_only`](Self::new_forward_only) can't
-    /// seek, so it keeps them here and [`read_frames_into`](Self::read_frames_into)
-    /// drains this before pulling anything more from `reader`.
+    /// Audio bytes read from `reader` but not yet returned: what the header scan read past the
+    /// header, or the bytes of a read that failed or ended inside a frame. Used before anything
+    /// more is read.
     leftover: Vec<u8>,
 }
 
@@ -139,11 +137,8 @@ struct WavHeaderParse {
 fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeaderParse> {
     // Read enough bytes for RIFF header + reasonable chunk scanning
     // We'll read in chunks to handle headers of various sizes
-    let mut header_buf = vec![0u8; 4096];
-    let bytes_read = reader.read(&mut header_buf)?;
-    header_buf.truncate(bytes_read);
-
-    if header_buf.len() < 12 {
+    let mut header_buf = Vec::new();
+    if !extend_header(reader, &mut header_buf, 12)? {
         return Err(AudioIOError::corrupted_data(
             "File too small to be a valid WAV file",
             format!("Read {} bytes", header_buf.len()),
@@ -222,19 +217,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     // Parse chunks from buffer, reading more data if needed
     loop {
         // Ensure we have enough data for chunk header
-        while offset + 8 > header_buf.len() {
-            let current_len = header_buf.len();
-            header_buf.resize(current_len + 4096, 0);
-            let additional = reader.read(&mut header_buf[current_len..])?;
-            if additional == 0 {
-                // EOF reached
-                header_buf.truncate(current_len);
-                break;
-            }
-            header_buf.truncate(current_len + additional);
-        }
-
-        if offset + 8 > header_buf.len() {
+        if !extend_header(reader, &mut header_buf, offset.saturating_add(8))? {
             break; // No more chunks
         }
 
@@ -274,18 +257,12 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
             let body_start = offset + 8;
             let body_end = body_start + size;
 
-            while body_end > header_buf.len() {
-                let current_len = header_buf.len();
-                header_buf.resize(current_len + 4096, 0);
-                let additional = reader.read(&mut header_buf[current_len..])?;
-                if additional == 0 {
-                    return Err(AudioIOError::corrupted_data(
-                        "Unexpected EOF reading ds64 chunk",
-                        format!("Need {} bytes, have {}", body_end, header_buf.len()),
-                        ErrorPosition::new(body_start),
-                    ));
-                }
-                header_buf.truncate(current_len + additional);
+            if !extend_header(reader, &mut header_buf, body_end)? {
+                return Err(AudioIOError::corrupted_data(
+                    "Unexpected EOF reading ds64 chunk",
+                    format!("Need {} bytes, have {}", body_end, header_buf.len()),
+                    ErrorPosition::new(body_start),
+                ));
             }
 
             ds64 = Some(Ds64::from_bytes(&header_buf[body_start..body_end])?);
@@ -297,18 +274,12 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
             let fmt_end = fmt_start + size;
 
             // Ensure we have the fmt data in buffer
-            while fmt_end > header_buf.len() {
-                let current_len = header_buf.len();
-                header_buf.resize(current_len + 4096, 0);
-                let additional = reader.read(&mut header_buf[current_len..])?;
-                if additional == 0 {
-                    return Err(AudioIOError::corrupted_data(
-                        "Unexpected EOF reading fmt chunk",
-                        format!("Need {} bytes, have {}", fmt_end, header_buf.len()),
-                        ErrorPosition::new(fmt_start),
-                    ));
-                }
-                header_buf.truncate(current_len + additional);
+            if !extend_header(reader, &mut header_buf, fmt_end)? {
+                return Err(AudioIOError::corrupted_data(
+                    "Unexpected EOF reading fmt chunk",
+                    format!("Need {} bytes, have {}", fmt_end, header_buf.len()),
+                    ErrorPosition::new(fmt_start),
+                ));
             }
 
             fmt_chunk_data = Some(header_buf[fmt_start..fmt_end].to_vec());
@@ -669,19 +640,15 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         self.channels
     }
 
-    /// Fill `buf` from `leftover` first, then the underlying reader.
+    /// Fill `buf` with whole frames; see [`read_whole_frames`].
     fn read_bytes(&mut self, buf: &mut [u8]) -> AudioIOResult<usize> {
-        let mut total = 0;
-        if !self.leftover.is_empty() {
-            let take = self.leftover.len().min(buf.len());
-            buf[..take].copy_from_slice(&self.leftover[..take]);
-            self.leftover.drain(..take);
-            total += take;
-        }
-        if total < buf.len() {
-            total += self.reader.read(&mut buf[total..])?;
-        }
-        Ok(total)
+        let frame_bytes = self.bytes_per_frame();
+        Ok(read_whole_frames(
+            &mut self.reader,
+            &mut self.leftover,
+            buf,
+            frame_bytes,
+        )?)
     }
 
     /// Read frames into a pre-allocated `AudioSamples` buffer.
@@ -738,10 +705,8 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             return Ok(0);
         }
 
-        let actual_bytes = frames_read * self.bytes_per_frame();
-
         let mut converted_buf = Vec::new();
-        self.convert_bytes_to_samples::<T>(&self.byte_buffer[..actual_bytes], &mut converted_buf);
+        self.convert_bytes_to_samples::<T>(&self.byte_buffer[..bytes_read], &mut converted_buf);
         // safety: We have already verified that converted_buf.len() == total samples to read
         let converted = unsafe { NonEmptyVec::new_unchecked(converted_buf) };
         crate::traits::fill_interleaved(buffer, converted, self.channels as usize)?;
@@ -753,6 +718,11 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     /// Read frames into `out`, interleaved (`channels * frames` values), without an
     /// intermediate buffer when `T` is the file's own sample type. Returns the frames read,
     /// which is less than asked at the end of the data.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading fails. The frames read before the failure are in `out`, and
+    /// the position is after them.
     pub fn read_interleaved_into<T>(&mut self, out: &mut [T]) -> AudioIOResult<usize>
     where
         T: StandardSample + 'static,
@@ -764,8 +734,6 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         if frames_to_read == 0 {
             return Ok(0);
         }
-        let bytes_per_frame = self.bytes_per_frame();
-        let bytes_to_read = frames_to_read * bytes_per_frame;
         let target = &mut out[..frames_to_read * channels];
 
         let native = cfg!(target_endian = "little")
@@ -778,22 +746,42 @@ impl<R: std::io::Read> StreamedWavFile<R> {
                 ValidatedSampleType::F64 => TypeId::of::<T>() == TypeId::of::<f64>(),
             };
 
-        // Bytes kept from the header's read come first.
-        let mut source = std::io::Read::chain(&self.leftover[..], &mut self.reader);
-        let bytes_read = if native {
+        let mut source = FrameSource {
+            leftover: &self.leftover,
+            reader: &mut self.reader,
+            frame_bytes: channels * self.sample_type.bytes_per_sample().get(),
+            count: 0,
+            partial: Vec::new(),
+            error: None,
+        };
+        if native {
             // SAFETY: `T` is a plain numeric type here, and the file's little-endian bytes are
             // its representation on this platform.
-            let bytes = unsafe { std::slice::from_raw_parts_mut(target.as_mut_ptr().cast::<u8>(), bytes_to_read) };
-            read_full(&mut source, bytes)?
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(target.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(target))
+            };
+            read_full(&mut source, bytes)?;
         } else {
-            read_converted(&mut source, self.sample_type, target)? * self.bytes_per_frame() / channels
-        };
-        let used = bytes_read.min(self.leftover.len());
+            read_converted(&mut source, self.sample_type, target)?;
+        }
+        let FrameSource {
+            frame_bytes,
+            count,
+            partial,
+            error,
+            ..
+        } = source;
+        let used = count.min(self.leftover.len());
         self.leftover.drain(..used);
+        // The source ended or failed inside a frame: its bytes come first in the next read.
+        self.leftover.extend(partial);
 
-        let frames_read = bytes_read / bytes_per_frame;
+        let frames_read = count / frame_bytes;
         self.current_frame += frames_read;
-        Ok(frames_read)
+        match error {
+            Some(e) => Err(e.into()),
+            None => Ok(frames_read),
+        }
     }
 
     /// Convert raw bytes to samples of type T, writing into `out` (cleared first).
@@ -972,18 +960,47 @@ where
     }
 }
 
-/// Read until `buf` is full or the source ends; returns the bytes read.
-fn read_full<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        match reader.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {},
-            Err(e) => return Err(e),
+/// The audio bytes of a stream for [`StreamedWavFile::read_interleaved_into`]: those kept, then the
+/// reader's. A failure ends the data and is kept in `error`, so what came before it is converted.
+struct FrameSource<'a, R> {
+    leftover: &'a [u8],
+    reader: &'a mut R,
+    frame_bytes: usize,
+    /// Bytes returned.
+    count: usize,
+    /// The bytes returned of a frame that is not complete.
+    partial: Vec<u8>,
+    error: Option<std::io::Error>,
+}
+
+impl<R: std::io::Read> std::io::Read for FrameSource<'_, R> {
+    #[inline]
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.error.is_some() {
+            return Ok(0);
         }
+        let n = if self.leftover.is_empty() {
+            match self.reader.read(buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Err(e),
+                Err(e) => {
+                    self.error = Some(e);
+                    return Ok(0);
+                },
+            }
+        } else {
+            self.leftover.read(buf)?
+        };
+        self.count += n;
+        let partial = self.count % self.frame_bytes;
+        if n >= partial {
+            self.partial.clear();
+            self.partial.extend_from_slice(&buf[n - partial..n]);
+        } else {
+            self.partial.extend_from_slice(&buf[..n]);
+        }
+        Ok(n)
     }
-    Ok(filled)
 }
 
 /// Convert the samples of a WAV payload at `offset` into `out`, on several threads when large.
@@ -1384,7 +1401,11 @@ where
         match self.source.read_frames_into(&mut self.window_buffer, self.window_size) {
             Ok(0) => None,
             Ok(_) => Some(Ok(self.window_buffer.clone())),
-            Err(e) => Some(Err(e)),
+            Err(e) => {
+                // The position is already this window's start.
+                self.first_window = true;
+                Some(Err(e))
+            },
         }
     }
 }
@@ -1433,12 +1454,10 @@ where
             Ok(0) => return None,
             Ok(n) => n,
         };
-
-        let actual_bytes = (bytes_read / bpf) * bpf;
-        let frames_read = actual_bytes / bpf;
+        let frames_read = bytes_read / bpf;
 
         self.source
-            .convert_bytes_to_samples::<T>(&self.byte_buf[..actual_bytes], &mut self.sample_buf);
+            .convert_bytes_to_samples::<T>(&self.byte_buf[..bytes_read], &mut self.sample_buf);
         self.source.current_frame += frames_read;
         self.pos = 1;
         Some(Ok(self.sample_buf[0]))

@@ -26,6 +26,7 @@ use crate::{
     aiff::aiff_file::{AiffFileInfo, SoundEncoding, decode_sample_be, resolve_encoding},
     aiff::extended::decode_extended,
     error::{AudioIOError, AudioIOResult, ErrorPosition},
+    fastio::{extend_header, read_whole_frames},
     traits::{AudioFileMetadata, AudioInfoMarker, AudioStreamRead, AudioStreamReader},
     types::{BaseAudioInfo, FileType, ValidatedSampleType},
 };
@@ -87,12 +88,9 @@ pub struct StreamedAiffFile<R> {
     /// never seeks and leaves it `0`.
     sound_data_offset: u64,
     byte_buffer: Vec<u8>,
-    /// Sound-data bytes already read into the header-scan buffer past
-    /// `SSND`'s 8-byte offset/blockSize fields, while probing for more chunk
-    /// headers. [`new`](Self::new) discards these (it seeks back to the exact
-    /// data start instead); [`new_forward_only`](Self::new_forward_only) can't
-    /// seek, so it keeps them here and [`read_frames_into`](Self::read_frames_into)
-    /// drains this before pulling anything more from `reader`.
+    /// Sound data read from `reader` but not yet returned: what the header scan of
+    /// [`new_forward_only`](Self::new_forward_only) read past the header, or the bytes of a read
+    /// that failed or ended inside a frame. Used before anything more is read.
     leftover: Vec<u8>,
 }
 
@@ -121,11 +119,8 @@ struct AiffHeaderParse {
 /// Parse the FORM/COMM header and locate (but do not read) SSND's sample data.
 /// Shared by both the `Read + Seek` and `Read`-only construction paths.
 fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHeaderParse> {
-    let mut header_buf = vec![0u8; 4096];
-    let bytes_read = reader.read(&mut header_buf)?;
-    header_buf.truncate(bytes_read);
-
-    if header_buf.len() < 12 {
+    let mut header_buf = Vec::new();
+    if !extend_header(reader, &mut header_buf, 12)? {
         return Err(AudioIOError::corrupted_data(
             "File too small to be a valid AIFF file",
             format!("Read {} bytes", header_buf.len()),
@@ -156,18 +151,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
 
     let mut offset = 12usize;
     loop {
-        while offset + 8 > header_buf.len() {
-            let current_len = header_buf.len();
-            header_buf.resize(current_len + 4096, 0);
-            let additional = reader.read(&mut header_buf[current_len..])?;
-            if additional == 0 {
-                header_buf.truncate(current_len);
-                break;
-            }
-            header_buf.truncate(current_len + additional);
-        }
-
-        if offset + 8 > header_buf.len() {
+        if !extend_header(reader, &mut header_buf, offset.saturating_add(8))? {
             break; // no more chunks
         }
 
@@ -178,18 +162,12 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
 
         if &id == b"COMM" {
             let comm_end = body_start + declared.max(18);
-            while comm_end > header_buf.len() {
-                let current_len = header_buf.len();
-                header_buf.resize(current_len + 4096, 0);
-                let additional = reader.read(&mut header_buf[current_len..])?;
-                if additional == 0 {
-                    return Err(AudioIOError::corrupted_data(
-                        "Unexpected EOF reading COMM chunk",
-                        format!("Need {} bytes, have {}", comm_end, header_buf.len()),
-                        ErrorPosition::new(body_start),
-                    ));
-                }
-                header_buf.truncate(current_len + additional);
+            if !extend_header(reader, &mut header_buf, comm_end)? {
+                return Err(AudioIOError::corrupted_data(
+                    "Unexpected EOF reading COMM chunk",
+                    format!("Need {} bytes, have {}", comm_end, header_buf.len()),
+                    ErrorPosition::new(body_start),
+                ));
             }
 
             if declared < 18 {
@@ -216,18 +194,12 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
             comm = Some((channels, num_frames, bits, rate, compression));
         } else if &id == b"SSND" {
             let ssnd_header_end = body_start + 8;
-            while ssnd_header_end > header_buf.len() {
-                let current_len = header_buf.len();
-                header_buf.resize(current_len + 4096, 0);
-                let additional = reader.read(&mut header_buf[current_len..])?;
-                if additional == 0 {
-                    return Err(AudioIOError::corrupted_data(
-                        "Unexpected EOF reading SSND chunk",
-                        format!("Need {ssnd_header_end} bytes, have {}", header_buf.len()),
-                        ErrorPosition::new(body_start),
-                    ));
-                }
-                header_buf.truncate(current_len + additional);
+            if !extend_header(reader, &mut header_buf, ssnd_header_end)? {
+                return Err(AudioIOError::corrupted_data(
+                    "Unexpected EOF reading SSND chunk",
+                    format!("Need {ssnd_header_end} bytes, have {}", header_buf.len()),
+                    ErrorPosition::new(body_start),
+                ));
             }
             if declared < 8 {
                 return Err(AudioIOError::corrupted_data(
@@ -238,7 +210,11 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
             }
             // SSND body: offset (u32) + blockSize (u32) + sound data.
             let data_offset = be_u32(&header_buf, body_start) as usize;
-            sound_data_offset = Some((body_start + 8 + data_offset) as u64);
+            let sound_start = ssnd_header_end.saturating_add(data_offset);
+            sound_data_offset = Some(sound_start as u64);
+            // A source that cannot seek reaches the samples by reading up to them. If it ends
+            // first there are none.
+            extend_header(reader, &mut header_buf, sound_start)?;
             declared_sound_size = Some(declared.saturating_sub(8).saturating_sub(data_offset));
             // Don't read the sound data itself — that's the point of streaming.
             break;
@@ -371,6 +347,7 @@ where
         let byte_offset = frame as u64 * self.bytes_per_frame() as u64;
         self.reader
             .seek(SeekFrom::Start(self.sound_data_offset + byte_offset))?;
+        self.leftover.clear();
         self.current_frame = frame;
         Ok(())
     }
@@ -468,19 +445,15 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
         self.sample_type
     }
 
-    /// Fill `buf` from `leftover` first, then the underlying reader.
+    /// Fill `buf` with whole frames; see [`read_whole_frames`].
     fn read_bytes(&mut self, buf: &mut [u8]) -> AudioIOResult<usize> {
-        let mut total = 0;
-        if !self.leftover.is_empty() {
-            let take = self.leftover.len().min(buf.len());
-            buf[..take].copy_from_slice(&self.leftover[..take]);
-            self.leftover.drain(..take);
-            total += take;
-        }
-        if total < buf.len() {
-            total += self.reader.read(&mut buf[total..])?;
-        }
-        Ok(total)
+        let frame_bytes = self.bytes_per_frame();
+        Ok(read_whole_frames(
+            &mut self.reader,
+            &mut self.leftover,
+            buf,
+            frame_bytes,
+        )?)
     }
 
     /// Read frames into a pre-allocated `AudioSamples` buffer.
