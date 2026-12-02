@@ -19,7 +19,7 @@ use ndarray::{Array1, Array2, ShapeBuilder};
 use non_empty_slice::NonEmptyVec;
 
 use crate::{
-    MAX_MMAP_SIZE, MAX_WAV_SIZE,
+    MAX_MMAP_SIZE,
     error::{AudioIOError, AudioIOResult, ErrorPosition},
     traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioFileWrite, AudioInfoMarker},
     types::{
@@ -302,13 +302,6 @@ impl<'a> AudioFile for WavFile<'a> {
         let file = File::open(&path)?;
 
         let file_size = file.metadata()?.len();
-
-        if file_size > MAX_WAV_SIZE {
-            return Err(AudioIOError::corrupted_data_simple(
-                "File too large",
-                format!("File size {file_size} exceeds maximum {MAX_WAV_SIZE} bytes"),
-            ));
-        }
 
         let use_mmap = options.use_memory_map && file_size <= MAX_MMAP_SIZE;
 

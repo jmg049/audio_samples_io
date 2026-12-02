@@ -155,3 +155,34 @@ fn rf64_without_ds64_is_rejected() {
 
     std::fs::remove_file(&path).ok();
 }
+
+/// `WavFile::open` reads a file of more than 2 GiB. Holds the whole file in memory.
+#[test]
+#[ignore = "needs more than 2 GiB of memory"]
+fn wav_file_opens_more_than_2_gib() {
+    use audio_samples_io::WavFile;
+    use audio_samples_io::traits::AudioFile;
+
+    let data_size = (1u32 << 31) + 2048;
+    let mut header = Vec::new();
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(data_size + 36).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&48_000u32.to_le_bytes());
+    header.extend_from_slice(&96_000u32.to_le_bytes());
+    header.extend_from_slice(&2u16.to_le_bytes());
+    header.extend_from_slice(&16u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data_size.to_le_bytes());
+
+    let mut file = tempfile::NamedTempFile::new_in(env!("CARGO_TARGET_TMPDIR")).expect("temp file");
+    file.write_all(&header).expect("write header");
+    file.as_file().set_len(44 + u64::from(data_size)).expect("extend");
+
+    let wav = WavFile::open(file.path()).expect("open");
+    let samples = wav.total_samples();
+    assert_eq!(samples, data_size as usize / 2);
+}

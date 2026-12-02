@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Fixed
+- WAV: `WavFile::open` rejected files larger than 2 GiB.
+- `open_streamed_dyn` opens AIFF files.
+
 ## 0.4.0
 
 Requires audio_samples 3.0. `read_frames_into` and `read_into` reject a buffer

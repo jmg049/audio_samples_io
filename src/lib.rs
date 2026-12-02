@@ -276,8 +276,6 @@ pub use crate::{
     types::{BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType, WriteOptions},
 };
 
-#[cfg(feature = "wav")]
-pub(crate) const MAX_WAV_SIZE: u64 = 2 * 1024 * 1024 * 1024; // 2GB limit
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub(crate) const MAX_MMAP_SIZE: u64 = 512 * 1024 * 1024; // 512MB for memory mapping
 
