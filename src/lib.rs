@@ -734,6 +734,20 @@ where
                 Ok(Box::new(streamed))
             }
         },
+        FileType::AIFF => {
+            #[cfg(not(feature = "aiff"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'aiff' feature must be enabled for AIFF streaming",
+            ));
+
+            #[cfg(feature = "aiff")]
+            {
+                let file = File::open(path)?;
+                let reader = BufReader::new(file);
+                let streamed = aiff::StreamedAiffFile::new_with_path(reader, path.to_path_buf())?;
+                Ok(Box::new(streamed))
+            }
+        },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for streaming: {other:?}"
         ))),
