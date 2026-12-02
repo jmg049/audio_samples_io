@@ -15,7 +15,7 @@ use ndarray::{Array1, Array2};
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("aus_file_transfers_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).expect("temp dir");
     dir.join(name)
 }
 
@@ -170,7 +170,7 @@ fn tmpfs_mapped_save_matches_plain_save() {
     }
     let frames = 1_200_000usize;
     let planar = Array2::from_shape_fn((2, frames), |(c, f)| (f as i32).wrapping_mul(31).wrapping_add(c as i32));
-    let audio = AudioSamples::new_multi_channel(planar.clone(), sample_rate!(44100)).unwrap();
+    let audio = AudioSamples::new_multi_channel(planar, sample_rate!(44100)).unwrap();
 
     let id = std::process::id();
     let mapped = shm.join(format!("asio_mapped_{id}.wav"));

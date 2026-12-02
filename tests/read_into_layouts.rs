@@ -37,8 +37,8 @@ fn mono_file(dir: &Path, name: &str) -> (PathBuf, Vec<f32>) {
 /// Reads `stream` to the end through a one-channel `zeros_multi` buffer, the documented
 /// streaming pattern, and returns the samples.
 fn stream_through_multi<S: AudioStreamRead>(stream: &mut S) -> Vec<f32> {
-    let channels = NonZeroU32::new(u32::from(AudioStreamReader::num_channels(stream))).unwrap();
-    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(stream)).unwrap();
+    let channels = NonZeroU32::new(u32::from(AudioStreamReader::num_channels(stream))).expect("channel count");
+    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(stream)).expect("sample rate");
     let mut buffer = AudioSamples::<f32>::zeros_multi(channels, BLOCK, rate);
     let mut out = Vec::new();
     while stream.remaining_frames() > 0 {
@@ -114,13 +114,13 @@ fn whole_file_read_into<'a, F>(file: &'a F, reference: &[f32])
 where
     F: AudioFileRead<'a>,
 {
-    let frames = NonZeroUsize::new(reference.len()).unwrap();
+    let frames = NonZeroUsize::new(reference.len()).expect("frame count");
     let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(1), frames, sample_rate!(22050));
     file.read_into(&mut buffer).expect("read_into");
     assert!(buffer.is_multi_channel());
     assert_eq!(buffer.to_interleaved_vec().as_slice(), reference);
 
-    let half = NonZeroUsize::new(reference.len() / 2).unwrap();
+    let half = NonZeroUsize::new(reference.len() / 2).expect("frame count");
     let mut stereo = AudioSamples::<f32>::zeros_multi(channels!(2), half, sample_rate!(22050));
     assert!(file.read_into(&mut stereo).is_err());
     let mut other_rate = AudioSamples::<f32>::zeros_mono(frames, sample_rate!(44100));

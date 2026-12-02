@@ -79,11 +79,11 @@ fn reference_decode(bytes: &[u8], bits: u32) -> Option<Vec<i32>> {
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let mut stdin = child.stdin.take().unwrap();
+    let mut stdin = child.stdin.take().expect("flac tool");
     let input = bytes.to_vec();
     let feeder = std::thread::spawn(move || stdin.write_all(&input));
-    let output = child.wait_with_output().unwrap();
-    feeder.join().unwrap().unwrap();
+    let output = child.wait_with_output().expect("flac tool");
+    feeder.join().expect("flac tool").expect("flac tool");
     assert!(
         output.status.success(),
         "flac: {}",

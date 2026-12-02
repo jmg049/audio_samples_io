@@ -10,12 +10,12 @@ use ndarray::{Array1, Array2};
 
 fn stereo() -> AudioSamples<'static, f64> {
     let data = Array2::from_shape_fn((2, 30_000), |(c, i)| ((i * (c + 3)) as f64 * 0.013).sin() * 0.7);
-    AudioSamples::new_multi_channel(data, sample_rate!(44100)).unwrap()
+    AudioSamples::new_multi_channel(data, sample_rate!(44100)).expect("valid audio")
 }
 
 fn mono() -> AudioSamples<'static, f32> {
     let data: Array1<f32> = (0..30_001).map(|i| (i as f32 * 0.011).sin() * 0.9).collect();
-    AudioSamples::new_mono(data, sample_rate!(22050)).unwrap()
+    AudioSamples::new_mono(data, sample_rate!(22050)).expect("valid audio")
 }
 
 macro_rules! same_file_as_converting_first {

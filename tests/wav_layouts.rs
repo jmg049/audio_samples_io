@@ -32,7 +32,7 @@ fn expected_data<T: StandardSample>(audio: &Array2<T>) -> Vec<u8> {
 fn data_chunk(file: &[u8]) -> &[u8] {
     let mut pos = 12;
     loop {
-        let size = u32::from_le_bytes(file[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let size = u32::from_le_bytes(file[pos + 4..pos + 8].try_into().expect("chunk size")) as usize;
         if &file[pos..pos + 4] == b"data" {
             return &file[pos + 8..pos + 8 + size];
         }
@@ -52,16 +52,16 @@ fn check_layouts<T: StandardSample + 'static>(make: impl Fn(i64) -> T) {
 
         let bulk = |audio: AudioSamples<'_, T>, what: &str| {
             let mut out = Vec::new();
-            write_with(Cursor::new(&mut out), &audio, FileType::WAV).unwrap();
+            write_with(Cursor::new(&mut out), &audio, FileType::WAV).expect("write");
             assert!(
                 data_chunk(&out) == expected.as_slice(),
                 "bulk {what}, {channels} channels"
             );
 
             let mut out = Vec::new();
-            let mut w = create_streamed_writer::<_, T>(Cursor::new(&mut out), channels as u16, 44100).unwrap();
-            w.write_frames(&audio).unwrap();
-            w.finalize().unwrap();
+            let mut w = create_streamed_writer::<_, T>(Cursor::new(&mut out), channels as u16, 44100).expect("write");
+            w.write_frames(&audio).expect("write");
+            w.finalize().expect("finalize");
             drop(w);
             assert!(
                 data_chunk(&out) == expected.as_slice(),
@@ -71,18 +71,24 @@ fn check_layouts<T: StandardSample + 'static>(make: impl Fn(i64) -> T) {
 
         if channels == 1 {
             bulk(
-                AudioSamples::new_mono(Array1::from_iter(c_order.iter().copied()), sr).unwrap(),
+                AudioSamples::new_mono(Array1::from_iter(c_order.iter().copied()), sr).expect("valid audio"),
                 "mono",
             );
             let strided = Array1::from_iter(doubled.iter().copied());
             let view = strided.slice(s![..;2]).to_owned();
-            bulk(AudioSamples::new_mono(view, sr).unwrap(), "mono copy");
+            bulk(AudioSamples::new_mono(view, sr).expect("valid audio"), "mono copy");
         } else {
-            bulk(AudioSamples::new_multi_channel(c_order.clone(), sr).unwrap(), "C order");
-            bulk(AudioSamples::new_multi_channel(f_order, sr).unwrap(), "F order");
+            bulk(
+                AudioSamples::new_multi_channel(c_order.clone(), sr).expect("valid audio"),
+                "C order",
+            );
+            bulk(
+                AudioSamples::new_multi_channel(f_order, sr).expect("valid audio"),
+                "F order",
+            );
             let strided = doubled.slice(s![.., ..;2]);
             bulk(
-                AudioSamples::new(AudioData::from_borrowed_array2(strided).unwrap(), sr),
+                AudioSamples::new(AudioData::from_borrowed_array2(strided).expect("valid audio"), sr),
                 "strided",
             );
         }

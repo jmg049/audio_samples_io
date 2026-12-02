@@ -209,7 +209,7 @@ mod benchmark_report {
                 let fmt = parts[1].to_string();
                 (lib, fmt)
             } else {
-                (fid_lc.clone(), "unknown".to_string())
+                (fid_lc, "unknown".to_string())
             }
         };
 
@@ -336,7 +336,8 @@ mod benchmark_report {
             let duration_path = entry.path();
 
             if duration_path.is_dir() {
-                let duration = duration_path.file_name().unwrap().to_string_lossy();
+                let duration = entry.file_name();
+                let duration = duration.to_string_lossy();
                 let new_path = duration_path.join("new");
 
                 if new_path.exists()
