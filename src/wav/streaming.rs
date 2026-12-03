@@ -105,6 +105,9 @@ pub struct StreamedWavFile<R> {
     current_frame: usize,
     /// Reusable byte buffer for reading
     byte_buffer: Vec<u8>,
+    /// Interleaved samples of a multi-channel `read_frames_into`, kept between calls as a
+    /// `Vec<T>` of the last sample type read, so that repeated reads do not allocate.
+    scratch: Option<Box<dyn std::any::Any + Send + Sync>>,
     /// Audio bytes read from `reader` but not yet returned: what the header scan read past the
     /// header, or the bytes of a read that failed or ended inside a frame. Used before anything
     /// more is read.
@@ -450,6 +453,7 @@ where
             data_offset: parsed.data_offset,
             current_frame: 0,
             byte_buffer: Vec::new(),
+            scratch: None,
             // The header scan read past the start of the samples; those bytes are used first.
             leftover: parsed.overshoot,
         })
@@ -626,6 +630,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             data_offset: 0,
             current_frame: 0,
             byte_buffer: Vec::new(),
+            scratch: None,
             leftover: parsed.overshoot,
         })
     }
@@ -740,11 +745,48 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             return Ok(0);
         }
 
-        let mut converted_buf = Vec::new();
-        self.convert_bytes_to_samples::<T>(&self.byte_buffer[..bytes_read], &mut converted_buf);
-        // safety: We have already verified that converted_buf.len() == total samples to read
-        let converted = unsafe { NonEmptyVec::new_unchecked(converted_buf) };
-        crate::traits::fill_interleaved(buffer, converted, self.channels as usize)?;
+        let channels = self.channels as usize;
+        let bytes = &self.byte_buffer[..bytes_read];
+        // The buffer already holds `frames_read` frames: decode straight into its memory.
+        let fits = buffer.samples_per_channel().get() == frames_read;
+        if fits && channels == 1 {
+            if let Some(out) = buffer.as_slice_mut() {
+                decode_samples(self.sample_type, self.companding, bytes, out);
+                self.current_frame += frames_read;
+                return Ok(frames_read);
+            }
+        }
+
+        let mut scratch = self
+            .scratch
+            .take()
+            .and_then(|b| b.downcast::<Vec<T>>().ok())
+            .map_or_else(Vec::new, |b| *b);
+        scratch.clear();
+        scratch.resize(frames_read * channels, T::default());
+        decode_samples(self.sample_type, self.companding, bytes, &mut scratch);
+
+        match (fits, buffer.as_slice_mut()) {
+            (true, Some(out)) => {
+                let num_channels = NonZeroU32::new(channels as u32)
+                    .ok_or_else(|| AudioIOError::corrupted_data_simple("Deinterleave failed", "zero channels"))?;
+                let (Some(from), Some(to)) = (
+                    non_empty_slice::NonEmptySlice::from_slice(&scratch),
+                    non_empty_slice::NonEmptySlice::from_mut_slice(out),
+                ) else {
+                    return Err(AudioIOError::corrupted_data_simple("Deinterleave failed", "no samples"));
+                };
+                audio_samples::simd_conversions::deinterleave_multi(from, to, num_channels)
+                    .map_err(|e| AudioIOError::corrupted_data_simple("Deinterleave failed", e.to_string()))?;
+                self.scratch = Some(Box::new(scratch));
+            },
+            // The buffer changes length (as at the end of the data): it takes the samples.
+            _ => {
+                // safety: frames_read > 0 and channels > 0, so there is at least one sample.
+                let converted = unsafe { NonEmptyVec::new_unchecked(scratch) };
+                crate::traits::fill_interleaved(buffer, converted, channels)?;
+            },
+        }
 
         self.current_frame += frames_read;
         Ok(frames_read)
@@ -1100,6 +1142,22 @@ where
         Ok(total)
     } else {
         Ok(written.into_inner().min(total.saturating_sub(1)))
+    }
+}
+
+/// Decode the little-endian samples in `bytes`, or A-law or mu-law codes when `companding` is set,
+/// into `out`.
+fn decode_samples<T>(sample_type: ValidatedSampleType, companding: Option<Companding>, bytes: &[u8], out: &mut [T])
+where
+    T: StandardSample + 'static,
+{
+    match companding {
+        Some(companding) => {
+            for (o, &b) in out.iter_mut().zip(bytes) {
+                *o = T::convert_from(companding.decode(b));
+            }
+        },
+        None => convert_bytes_into(sample_type, bytes, out),
     }
 }
 
@@ -1639,6 +1697,69 @@ mod tests {
         }
 
         assert_eq!(count, 100.min(total));
+    }
+
+    /// Reads of a whole buffer decode into the buffer's own memory, for every layout, and give
+    /// the same samples as a whole-file read, including a short last read.
+    #[test]
+    fn read_frames_into_reuses_the_buffer() {
+        let expected = crate::read::<_, f32>("resources/test.wav").expect("whole read");
+        let expected = expected.to_interleaved_vec().into_vec();
+        let file = File::open("resources/test.wav").expect("open");
+        let channels = StreamedWavFile::new(BufReader::new(file)).expect("new").num_channels() as usize;
+        assert_eq!(channels, 2);
+
+        for chunk in [1usize, 100, 4096] {
+            let mut s = StreamedWavFile::new(BufReader::new(File::open("resources/test.wav").expect("open")))
+                .expect("new");
+            let rate = NonZeroU32::new(s.sample_rate()).expect("rate");
+            let n = NonZeroUsize::new(chunk).expect("chunk");
+            let mut buf = AudioSamples::<f32>::zeros_multi(audio_samples::channels!(2), n, rate);
+            let mut out = Vec::new();
+            let mut same_memory = 0;
+            loop {
+                let before = buf.as_slice().map(<[f32]>::as_ptr);
+                let frames = s.read_frames_into(&mut buf, n).expect("read");
+                if frames == 0 {
+                    break;
+                }
+                if frames == chunk {
+                    assert_eq!(buf.as_slice().map(<[f32]>::as_ptr), before, "chunk {chunk}");
+                    same_memory += 1;
+                }
+                out.extend(buf.to_interleaved_vec().into_vec());
+            }
+            assert!(same_memory > 0);
+            assert!(out == expected, "chunk {chunk}");
+        }
+
+        // Mono files, into a mono buffer and into a one-channel `zeros_multi` buffer.
+        let mono: Vec<i16> = (0..1000).map(|i| (i * 31 % 2000 - 1000) as i16).collect();
+        let audio = AudioSamples::new_mono(ndarray::Array1::from_vec(mono.clone()), sample_rate!(8000)).expect("mono");
+        let mut bytes = Vec::new();
+        crate::write_with(&mut bytes, &audio, FileType::WAV).expect("write");
+        for multi in [false, true] {
+            let mut s = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect("new");
+            let mut buf = if multi {
+                AudioSamples::<i16>::zeros_multi(audio_samples::channels!(1), nzu!(300), sample_rate!(8000))
+            } else {
+                AudioSamples::<i16>::zeros_mono(nzu!(300), sample_rate!(8000))
+            };
+            let mut out = Vec::new();
+            loop {
+                let before = buf.as_slice().map(<[i16]>::as_ptr);
+                let frames = s.read_frames_into(&mut buf, nzu!(300)).expect("read");
+                if frames == 0 {
+                    break;
+                }
+                if frames == 300 {
+                    assert_eq!(buf.as_slice().map(<[i16]>::as_ptr), before);
+                }
+                assert_eq!(buf.is_mono(), !multi);
+                out.extend(buf.to_interleaved_vec().into_vec());
+            }
+            assert_eq!(out, mono);
+        }
     }
 
     /// Wraps any `Read` but deliberately does *not* implement `Seek` — proves
