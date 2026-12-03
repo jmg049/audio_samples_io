@@ -5,9 +5,7 @@ use std::io::Write;
 use audio_samples::{AudioSamples, traits::StandardSample};
 use ruopus::ogg::OggOpusStreamEncoder;
 
-use super::{
-    DEFAULT_BITRATE, OPUS_SAMPLE_RATE, check_channels, check_rate, encode_options, interleave_f32, opus_error,
-};
+use super::{DEFAULT_BITRATE, check_channels, check_rate, encode_options, interleave_f32, opus_error};
 use crate::{
     error::{AudioIOError, AudioIOResult},
     traits::{AudioStreamWrite, AudioStreamWriter},
@@ -20,7 +18,7 @@ use crate::{
 /// [`finalize`](AudioStreamWriter::finalize). The file decodes back to exactly the number of
 /// frames written.
 ///
-/// It takes 48 kHz audio with one or two channels; see the [module docs](super).
+/// It takes audio at 8, 12, 16, 24 or 48 kHz with one or two channels, coded at that rate; see the [module docs](super).
 /// [`flush`](AudioStreamWriter::flush) writes out any page bytes left from a failed write and
 /// flushes the writer. It does not end the page being filled or encode a partial 20 ms frame,
 /// so the file is the same whether or not flushes are made.
@@ -32,6 +30,7 @@ where
     /// `StreamedAudioWriter`.
     encoder: Option<Box<OggOpusStreamEncoder<W>>>,
     channels: u16,
+    sample_rate: u32,
     frames_written: usize,
     /// Interleaved `f32` samples of the block being encoded, kept between writes.
     pcm: Vec<f32>,
@@ -44,6 +43,7 @@ where
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamedOpusWriter")
             .field("channels", &self.channels)
+            .field("sample_rate", &self.sample_rate)
             .field("frames_written", &self.frames_written)
             .field("finalized", &self.encoder.is_none())
             .finish_non_exhaustive()
@@ -58,7 +58,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error if `sample_rate` is not 48 000 (resample first), if `channels` is not 1
+    /// Returns an error if `sample_rate` is not 8000, 12000, 16000, 24000 or 48000 (resample first), if `channels` is not 1
     /// or 2, or if writing fails.
     pub fn new(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
         Self::with_bitrate(writer, channels, sample_rate, DEFAULT_BITRATE)
@@ -70,13 +70,14 @@ where
     ///
     /// As [`new`](Self::new).
     pub fn with_bitrate(writer: W, channels: u16, sample_rate: u32, bitrate: u32) -> AudioIOResult<Self> {
-        check_rate(sample_rate)?;
+        let sample_rate = check_rate(sample_rate)?;
         let channels = check_channels(u32::from(channels))?;
-        let encoder =
-            OggOpusStreamEncoder::new(writer, usize::from(channels), &encode_options(bitrate)).map_err(opus_error)?;
+        let encoder = OggOpusStreamEncoder::new(writer, usize::from(channels), &encode_options(bitrate, sample_rate))
+            .map_err(opus_error)?;
         Ok(StreamedOpusWriter {
             encoder: Some(Box::new(encoder)),
             channels,
+            sample_rate,
             frames_written: 0,
             pcm: Vec::new(),
         })
@@ -111,7 +112,7 @@ where
     }
 
     fn sample_rate(&self) -> u32 {
-        OPUS_SAMPLE_RATE
+        self.sample_rate
     }
 
     fn num_channels(&self) -> u16 {
@@ -123,7 +124,7 @@ impl<W> AudioStreamWrite for StreamedOpusWriter<W>
 where
     W: Write,
 {
-    /// Encodes `samples`, which must be 48 kHz audio with the writer's channel count.
+    /// Encodes `samples`, which must have the writer's sample rate and channel count.
     fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> AudioIOResult<usize>
     where
         T: StandardSample + 'static,
@@ -144,7 +145,16 @@ where
                 ),
             ));
         }
-        check_rate(samples.sample_rate().get())?;
+        if samples.sample_rate().get() != self.sample_rate {
+            return Err(AudioIOError::corrupted_data_simple(
+                "Sample rate mismatch",
+                format!(
+                    "Writer configured for {} Hz, got {} Hz",
+                    self.sample_rate,
+                    samples.sample_rate()
+                ),
+            ));
+        }
         interleave_f32(crate::types::channel_frame_view(samples), &mut self.pcm);
         encoder.write(&self.pcm).map_err(opus_error)?;
         let frames = samples.samples_per_channel().get();

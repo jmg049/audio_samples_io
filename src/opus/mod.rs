@@ -6,12 +6,16 @@
 //!
 //! # Sample rate
 //!
-//! Opus always decodes at 48 kHz, so everything read from an Opus file is 48 kHz audio,
-//! whatever rate the audio had before it was encoded. That original rate is kept in the file
-//! header as information only; [`OpusFileInfo::input_sample_rate`] reports it.
+//! Writing takes audio at 8, 12, 16, 24 or 48 kHz ([`OPUS_INPUT_RATES`]). The encoder codes it
+//! at that rate, with no resampling, and records the rate in the file header. Audio at any
+//! other rate, such as 44.1 kHz, is refused with an error rather than resampled: resample it
+//! first, for example with `audio_samples::resample`.
 //!
-//! Writing takes 48 kHz audio only. Audio at any other rate is refused with an error rather
-//! than resampled. Resample it to 48 kHz first, for example with `audio_samples::resample`.
+//! Reading always gives 48 kHz audio, the rate Opus decodes at, whatever rate the audio had
+//! before it was encoded. [`info`](crate::info) and every read report 48 kHz, and the length
+//! is in 48 kHz frames: a file written from `n` frames at 16 kHz reads as `3 * n` frames.
+//! The original rate is in the file header; [`OpusFileInfo::input_sample_rate`] reports it, so
+//! a caller that wants the original rate can resample the 48 kHz audio back to it.
 //!
 //! # Sample type
 //!
@@ -40,38 +44,46 @@ pub use streaming_writer::StreamedOpusWriter;
 
 use crate::error::{AudioIOError, AudioIOResult};
 
-/// The only sample rate Opus decodes to, and the only one this crate encodes from.
+/// The sample rate Opus files decode to.
 pub const OPUS_SAMPLE_RATE: u32 = 48_000;
+
+/// The sample rates this crate encodes from, in Hz.
+pub const OPUS_INPUT_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
 /// The bit rate of [`write_opus`] and [`StreamedOpusWriter::new`]: 64 kb/s.
 pub const DEFAULT_BITRATE: u32 = 64_000;
 
-/// Frames decoded or encoded per step: 100 ms at 48 kHz.
+/// Frames decoded per step: 100 ms at 48 kHz. Encoding takes the same count of frames at 48 kHz
+/// and the same duration at lower rates.
 const BLOCK_FRAMES: usize = 4_800;
 
 /// Writes `audio` to `writer` as an Ogg Opus file at `bitrate` bits per second.
 ///
-/// The file decodes back to exactly as many frames as `audio` has.
+/// `audio` is coded at its own sample rate, which must be one of [`OPUS_INPUT_RATES`]. The
+/// file decodes back to the same duration: a 48 kHz read of it has `audio`'s frame count
+/// scaled by `48000 / rate`.
 ///
 /// # Errors
 ///
-/// Returns an error if `audio` is not at 48 kHz (resample it first), if it has more than two
-/// channels, or if writing fails.
+/// Returns an error if `audio` is not at 8, 12, 16, 24 or 48 kHz (resample it first), if it
+/// has more than two channels, or if writing fails.
 pub fn write_opus<T, W>(writer: W, audio: &AudioSamples<'_, T>, bitrate: u32) -> AudioIOResult<()>
 where
     T: StandardSample + 'static,
     W: Write,
 {
-    check_rate(audio.sample_rate().get())?;
+    let rate = check_rate(audio.sample_rate().get())?;
     let channels = check_channels(audio.num_channels().get())?;
-    let mut encoder = ruopus::ogg::OggOpusStreamEncoder::new(writer, usize::from(channels), &encode_options(bitrate))
-        .map_err(opus_error)?;
+    let mut encoder =
+        ruopus::ogg::OggOpusStreamEncoder::new(writer, usize::from(channels), &encode_options(bitrate, rate))
+            .map_err(opus_error)?;
     let view = crate::types::channel_frame_view(audio);
     let frames = view.ncols();
     let mut pcm = Vec::with_capacity(BLOCK_FRAMES.min(frames) * usize::from(channels));
+    let block = BLOCK_FRAMES * rate as usize / OPUS_SAMPLE_RATE as usize;
     let mut start = 0;
     while start < frames {
-        let end = (start + BLOCK_FRAMES).min(frames);
+        let end = (start + block).min(frames);
         interleave_f32(view.slice(ndarray::s![.., start..end]), &mut pcm);
         encoder.write(&pcm).map_err(opus_error)?;
         start = end;
@@ -92,22 +104,24 @@ where
     }
 }
 
-/// Settings for the `ruopus` encoder at `bitrate`.
-fn encode_options(bitrate: u32) -> OggOpusEncodeOptions {
+/// Settings for the `ruopus` encoder at `bitrate`, for PCM at `input_sample_rate`.
+fn encode_options(bitrate: u32, input_sample_rate: u32) -> OggOpusEncodeOptions {
     OggOpusEncodeOptions {
         bitrate,
-        input_sample_rate: OPUS_SAMPLE_RATE,
+        input_sample_rate,
         ..OggOpusEncodeOptions::default()
     }
 }
 
-/// Refuses any sample rate but 48 kHz, naming the rate to resample to.
-fn check_rate(sample_rate: u32) -> AudioIOResult<()> {
-    if sample_rate == OPUS_SAMPLE_RATE {
-        return Ok(());
+/// Returns `sample_rate` if the encoder takes it, and otherwise an error naming the rates it
+/// takes.
+pub(crate) fn check_rate(sample_rate: u32) -> AudioIOResult<u32> {
+    if OPUS_INPUT_RATES.contains(&sample_rate) {
+        return Ok(sample_rate);
     }
     Err(AudioIOError::unsupported_format(format!(
-        "Opus writing takes 48000 Hz audio and this audio is {sample_rate} Hz; resample it to 48000 Hz first"
+        "Opus writing takes audio at 8000, 12000, 16000, 24000 or 48000 Hz and this audio is {sample_rate} Hz; \
+         resample it to one of those rates first"
     )))
 }
 

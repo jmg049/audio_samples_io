@@ -11,7 +11,7 @@
 //! | WAV | RIFF, RF64 and BW64; 8- to 32-bit PCM, 32- and 64-bit float, A-law, μ-law, IMA and Microsoft ADPCM | RIFF up to 4 GiB; PCM and float in the sample type of the audio |
 //! | FLAC | 1 to 32 bits per sample, up to 8 channels | 16-bit for `i16` audio and 24-bit otherwise; compression levels 0 to 8 |
 //! | AIFF, AIFF-C | Big- and little-endian PCM, 32- and 64-bit float | PCM and float |
-//! | Ogg Opus (`opus` feature) | Any channel layout, decoded at 48 kHz | 48 kHz mono or stereo |
+//! | Ogg Opus (`opus` feature) | Any channel layout, decoded at 48 kHz | Mono or stereo at 8, 12, 16, 24 or 48 kHz |
 //!
 //! Reading finds the format from the file's first bytes and falls back to the
 //! extension; writing chooses it from the extension. Conversion between the
@@ -934,7 +934,7 @@ where
 }
 
 /// Create a streaming writer to a file path, choosing WAV, FLAC, AIFF or Ogg Opus (`.opus`) from
-/// the extension. Opus takes only 48 kHz audio and always encodes from `f32`, whatever `T` is.
+/// the extension. Opus takes audio at 8, 12, 16, 24 or 48 kHz and always encodes from `f32`, whatever `T` is.
 ///
 /// Returns a format-agnostic [`StreamedAudioWriter`]; for the concrete per-format writer
 /// use
@@ -1268,7 +1268,7 @@ where
 
 /// Create a streaming Ogg Opus writer to a file path, at 64 kb/s.
 ///
-/// Opus takes 48 kHz audio with one or two channels; [`opus`] explains why. For another bit
+/// Opus takes audio at 8, 12, 16, 24 or 48 kHz with one or two channels; [`opus`] explains why. For another bit
 /// rate, use [`StreamedOpusWriter::with_bitrate`].
 ///
 /// # Errors
@@ -1513,7 +1513,7 @@ where
 ///
 /// WAV and AIFF store the samples in the audio's own sample type; FLAC stores 16-bit
 /// samples for `i16` audio and 24-bit samples otherwise. To store another sample type,
-/// use [`write_as`]. Opus encodes at 64 kb/s and takes only 48 kHz audio with one or two
+/// use [`write_as`]. Opus encodes at 64 kb/s and takes audio at 8, 12, 16, 24 or 48 kHz with one or two
 /// channels; other audio is an error, not resampled. An existing file is replaced.
 ///
 /// ```no_run
