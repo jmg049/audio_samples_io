@@ -21,6 +21,10 @@ const MS_ADAPT: [i32; 16] = [
     230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230,
 ];
 
+/// The largest Microsoft ADPCM delta. Beyond it the next delta, up to 768 times larger, would not
+/// fit in an `i32`. A delta this large only comes from damaged data.
+const MS_MAX_DELTA: i32 = i32::MAX / 768;
+
 /// IMA ADPCM step-index adjustment table (indexed by nibble).
 const IMA_INDEX: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 
@@ -53,13 +57,7 @@ fn samples_per_block(fmt: &FmtChunk<'_>) -> Option<usize> {
 /// Counts whole blocks only (a ragged trailing block is dropped), so this matches the length of
 /// the vector returned by [`decode`] exactly.
 pub fn decoded_sample_count(fmt: &FmtChunk<'_>, data_len: usize) -> usize {
-    let channels = fmt.channels() as usize;
-    let block_align = fmt.block_align() as usize;
-    let spb = samples_per_block(fmt).unwrap_or(0);
-    if channels == 0 || block_align == 0 {
-        return 0;
-    }
-    (data_len / block_align) * spb * channels
+    AdpcmDecoder::new(fmt).map_or(0, |d| d.decoded_frames(data_len) * d.channels)
 }
 
 /// Decode an ADPCM `data` chunk to interleaved 16-bit linear PCM.
@@ -67,62 +65,148 @@ pub fn decoded_sample_count(fmt: &FmtChunk<'_>, data_len: usize) -> usize {
 /// Dispatches on the fmt chunk's format code; returns an error for non-ADPCM formats or
 /// malformed headers (missing `wSamplesPerBlock`, zero block size, etc.).
 pub fn decode(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
-    use crate::wav::FormatCode;
-    match fmt.format_code() {
-        FormatCode::MsAdpcm => decode_ms(fmt, data),
-        FormatCode::ImaAdpcm => decode_ima(fmt, data),
-        other => Err(AudioIOError::unsupported_format(format!(
-            "not an ADPCM format: {other}"
-        ))),
+    let mut decoder = AdpcmDecoder::new(fmt)?;
+    let mut out = Vec::with_capacity(decoded_sample_count(fmt, data.len()));
+    for block in data.chunks_exact(decoder.block_align()) {
+        decoder.decode_block(block, &mut out);
     }
+    Ok(out)
 }
 
-fn decode_ms(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
-    let channels = fmt.channels() as usize;
-    let block_align = fmt.block_align() as usize;
-    let spb = samples_per_block(fmt)
-        .ok_or_else(|| AudioIOError::unsupported_format("MS ADPCM fmt chunk missing wSamplesPerBlock"))?;
-    let ext = fmt.as_bytes();
+/// The two ADPCM variants.
+#[derive(Debug, Clone, Copy)]
+enum Variant {
+    /// Microsoft ADPCM.
+    Ms,
+    /// IMA ADPCM.
+    Ima,
+}
 
-    // Extension layout: [18..20] wSamplesPerBlock, [20..22] wNumCoef, [22..] aCoef pairs.
-    if ext.len() < 22 {
-        return Err(AudioIOError::unsupported_format(
-            "MS ADPCM fmt chunk missing coefficient table",
-        ));
-    }
-    let num_coef = u16::from_le_bytes([ext[20], ext[21]]) as usize;
-    if ext.len() < 22 + num_coef * 4 {
-        return Err(AudioIOError::unsupported_format("MS ADPCM coefficient table truncated"));
-    }
-    let coefs: Vec<(i32, i32)> = (0..num_coef)
-        .map(|i| {
-            let o = 22 + i * 4;
-            (
-                i16::from_le_bytes([ext[o], ext[o + 1]]) as i32,
-                i16::from_le_bytes([ext[o + 2], ext[o + 3]]) as i32,
-            )
-        })
-        .collect();
-    if coefs.is_empty() || block_align == 0 || channels == 0 {
-        return Err(AudioIOError::unsupported_format("invalid MS ADPCM parameters"));
-    }
+/// Decodes the blocks of one ADPCM stream, one block at a time.
+///
+/// Every whole block decodes to the same number of frames, [`frames_per_block`](Self::frames_per_block).
+#[derive(Debug, Clone)]
+pub(crate) struct AdpcmDecoder {
+    variant: Variant,
+    /// Microsoft ADPCM coefficient pairs; empty for IMA.
+    coefs: Vec<(i32, i32)>,
+    channels: usize,
+    block_align: usize,
+    frames_per_block: usize,
+    /// Per-channel decoder state, reused from block to block.
+    predictor: Vec<i32>,
+    step: Vec<i32>,
+    samp1: Vec<i32>,
+    samp2: Vec<i32>,
+}
 
-    let header_len = 7 * channels; // per channel: 1 predictor index + 2 delta + 2 samp1 + 2 samp2
-    let mut out = Vec::with_capacity(decoded_sample_count(fmt, data.len()));
-
-    for block in data.chunks_exact(block_align) {
-        if block.len() < header_len {
-            break;
+impl AdpcmDecoder {
+    /// A decoder for the ADPCM format that `fmt` describes.
+    ///
+    /// # Errors
+    ///
+    /// The format is not ADPCM, or its fmt chunk lacks a field the decoder needs, or its blocks are
+    /// too short to hold their own headers.
+    pub(crate) fn new(fmt: &FmtChunk<'_>) -> AudioIOResult<Self> {
+        use crate::wav::FormatCode;
+        let channels = fmt.channels() as usize;
+        let block_align = fmt.block_align() as usize;
+        let (variant, coefs, name) = match fmt.format_code() {
+            FormatCode::MsAdpcm => (Variant::Ms, ms_coefficients(fmt)?, "MS"),
+            FormatCode::ImaAdpcm => (Variant::Ima, Vec::new(), "IMA"),
+            other => {
+                return Err(AudioIOError::unsupported_format(format!(
+                    "not an ADPCM format: {other}"
+                )));
+            },
+        };
+        let spb = samples_per_block(fmt).ok_or_else(|| {
+            AudioIOError::unsupported_format(format!("{name} ADPCM fmt chunk missing wSamplesPerBlock"))
+        })?;
+        if channels == 0 || block_align == 0 {
+            return Err(AudioIOError::unsupported_format(format!(
+                "invalid {name} ADPCM parameters"
+            )));
         }
-        let mut predictor = vec![0usize; channels];
-        let mut delta = vec![0i32; channels];
-        let mut samp1 = vec![0i32; channels];
-        let mut samp2 = vec![0i32; channels];
+        let header_len = match variant {
+            // Per channel: 1 predictor index, 2 delta, 2 samp1, 2 samp2.
+            Variant::Ms => 7 * channels,
+            // Per channel: 2-byte initial sample, 1-byte step index, 1 reserved.
+            Variant::Ima => 4 * channels,
+        };
+        if block_align < header_len {
+            return Err(AudioIOError::unsupported_format(format!(
+                "{name} ADPCM blocks of {block_align} bytes are shorter than their {header_len}-byte header"
+            )));
+        }
+        // The frames a whole block holds: those it declares, or fewer when its bytes run out first.
+        let frames_per_block = match variant {
+            // Two frames from the header, then one nibble per sample.
+            Variant::Ms => 2 + spb.saturating_sub(2).min((block_align - header_len) * 2 / channels),
+            // One frame from the header, then 4-byte words of 8 samples, one channel per word.
+            Variant::Ima => spb.min(1 + 8 * ((block_align - header_len) / 4 / channels)),
+        };
+        if frames_per_block == 0 {
+            return Err(AudioIOError::unsupported_format(format!(
+                "{name} ADPCM fmt chunk declares no samples per block"
+            )));
+        }
+        Ok(Self {
+            variant,
+            coefs,
+            channels,
+            block_align,
+            frames_per_block,
+            predictor: vec![0; channels],
+            step: vec![0; channels],
+            samp1: vec![0; channels],
+            samp2: vec![0; channels],
+        })
+    }
+
+    /// Bytes in one block.
+    pub(crate) const fn block_align(&self) -> usize {
+        self.block_align
+    }
+
+    /// Frames one whole block decodes to.
+    pub(crate) const fn frames_per_block(&self) -> usize {
+        self.frames_per_block
+    }
+
+    /// Frames that `data_len` bytes of blocks decode to. A block cut short holds none.
+    pub(crate) const fn decoded_frames(&self, data_len: usize) -> usize {
+        data_len / self.block_align * self.frames_per_block
+    }
+
+    /// Decode one whole block of [`block_align`](Self::block_align) bytes, appending
+    /// [`frames_per_block`](Self::frames_per_block) interleaved frames to `out`.
+    pub(crate) fn decode_block(&mut self, block: &[u8], out: &mut Vec<i16>) {
+        debug_assert_eq!(block.len(), self.block_align);
+        let start = out.len();
+        out.resize(start + self.frames_per_block * self.channels, 0);
+        let out = &mut out[start..];
+        match self.variant {
+            Variant::Ms => self.decode_ms_block(block, out),
+            Variant::Ima => self.decode_ima_block(block, out),
+        }
+    }
+
+    fn decode_ms_block(&mut self, block: &[u8], out: &mut [i16]) {
+        let channels = self.channels;
+        let Self {
+            coefs,
+            predictor,
+            step: delta,
+            samp1,
+            samp2,
+            ..
+        } = self;
 
         let mut pos = 0;
         for p in predictor.iter_mut() {
             // Clamp a bogus predictor index into the available coefficient set.
-            *p = (block[pos] as usize).min(coefs.len() - 1);
+            *p = (block[pos] as usize).min(coefs.len() - 1) as i32;
             pos += 1;
         }
         for d in delta.iter_mut() {
@@ -139,80 +223,59 @@ fn decode_ms(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
         }
 
         // The block header's two stored samples are the first two output samples (oldest first).
-        out.extend(samp2.iter().map(|&s| clamp_i16(s)));
-        out.extend(samp1.iter().map(|&s| clamp_i16(s)));
+        for ch in 0..channels {
+            out[ch] = clamp_i16(samp2[ch]);
+            out[channels + ch] = clamp_i16(samp1[ch]);
+        }
 
         // Remaining samples come from the nibble stream: high nibble first within each byte,
         // channels round-robin (stereo: high = left, low = right).
-        let nibbles_total = spb.saturating_sub(2) * channels;
-        let mut count = 0usize;
+        let mut count = 2 * channels;
         'block: for &byte in &block[pos..] {
             for nib in [byte >> 4, byte & 0x0F] {
-                if count >= nibbles_total {
+                if count >= out.len() {
                     break 'block;
                 }
                 let ch = count % channels;
-                let (c1, c2) = coefs[predictor[ch]];
+                let (c1, c2) = coefs[predictor[ch] as usize];
                 let signed = if nib >= 8 { nib as i32 - 16 } else { nib as i32 };
-                let predict = (samp1[ch] * c1 + samp2[ch] * c2) / 256;
-                let new = clamp_i16(predict + signed * delta[ch]) as i32;
-                out.push(new as i16);
+                // In 64 bits: two products of 16-bit values can overflow 32.
+                let predict = (i64::from(samp1[ch]) * i64::from(c1) + i64::from(samp2[ch]) * i64::from(c2)) / 256;
+                let new = clamp_i16(predict as i32 + signed * delta[ch]) as i32;
+                out[count] = new as i16;
 
-                let mut new_delta = (MS_ADAPT[nib as usize] * delta[ch]) / 256;
-                if new_delta < 16 {
-                    new_delta = 16;
-                }
-                delta[ch] = new_delta;
+                delta[ch] = ((MS_ADAPT[nib as usize] * delta[ch]) / 256).clamp(16, MS_MAX_DELTA);
                 samp2[ch] = samp1[ch];
                 samp1[ch] = new;
                 count += 1;
             }
         }
     }
-    Ok(out)
-}
 
-fn decode_ima(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
-    let channels = fmt.channels() as usize;
-    let block_align = fmt.block_align() as usize;
-    let spb = samples_per_block(fmt)
-        .ok_or_else(|| AudioIOError::unsupported_format("IMA ADPCM fmt chunk missing wSamplesPerBlock"))?;
-    if channels == 0 || block_align == 0 {
-        return Err(AudioIOError::unsupported_format("invalid IMA ADPCM parameters"));
-    }
+    fn decode_ima_block(&mut self, block: &[u8], out: &mut [i16]) {
+        let channels = self.channels;
+        let frames = self.frames_per_block;
+        let Self {
+            predictor, step: index, ..
+        } = self;
 
-    let header_len = 4 * channels; // per channel: 2-byte initial sample + 1-byte index + 1 reserved
-    let mut out = Vec::with_capacity(decoded_sample_count(fmt, data.len()));
-
-    for block in data.chunks_exact(block_align) {
-        if block.len() < header_len {
-            break;
-        }
-        let mut predictor = vec![0i32; channels];
-        let mut index = vec![0i32; channels];
-
-        let mut pos = 0;
         for ch in 0..channels {
+            let pos = 4 * ch;
             predictor[ch] = i16::from_le_bytes([block[pos], block[pos + 1]]) as i32;
             index[ch] = (block[pos + 2] as i32).clamp(0, 88);
-            pos += 4;
+            // The stored predictor is the first sample.
+            out[ch] = clamp_i16(predictor[ch]);
         }
 
-        // Decode each channel into its own buffer, then interleave. Data is laid out in 4-byte
-        // (8-nibble) words, one channel per word, round-robin; nibbles are low-then-high.
-        let mut chan: Vec<Vec<i16>> = (0..channels)
-            .map(|ch| {
-                let mut v = Vec::with_capacity(spb);
-                v.push(clamp_i16(predictor[ch])); // the stored predictor is the first sample
-                v
-            })
-            .collect();
-
-        let words = &block[header_len..];
-        let mut word_off = 0;
-        let mut ch = 0;
-        while word_off + 4 <= words.len() {
-            for &byte in &words[word_off..word_off + 4] {
+        // Data is laid out in 4-byte (8-nibble) words, one channel per word, round-robin;
+        // nibbles are low-then-high. Samples past the block's frame count are decoded but dropped.
+        let words = &block[4 * channels..];
+        for (w, word) in words.chunks_exact(4).enumerate() {
+            let ch = w % channels;
+            // The frame of this word's first sample: after the header's, 8 for each earlier word
+            // of the channel.
+            let mut frame = 1 + 8 * (w / channels);
+            for &byte in word {
                 for nib in [byte & 0x0F, byte >> 4] {
                     let step = IMA_STEP[index[ch] as usize];
                     let mut diff = step >> 3;
@@ -232,22 +295,41 @@ fn decode_ima(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
                     }
                     predictor[ch] = predictor[ch].clamp(i16::MIN as i32, i16::MAX as i32);
                     index[ch] = (index[ch] + IMA_INDEX[nib as usize]).clamp(0, 88);
-                    chan[ch].push(predictor[ch] as i16);
+                    if frame < frames {
+                        out[frame * channels + ch] = predictor[ch] as i16;
+                    }
+                    frame += 1;
                 }
-            }
-            word_off += 4;
-            ch = (ch + 1) % channels;
-        }
-
-        // Interleave, capped at the declared samples-per-block (and the shortest channel).
-        let frames = chan.iter().map(|c| c.len()).min().unwrap_or(0).min(spb);
-        for i in 0..frames {
-            for c in chan.iter() {
-                out.push(c[i]);
             }
         }
     }
-    Ok(out)
+}
+
+/// The coefficient pairs of a Microsoft ADPCM fmt chunk.
+fn ms_coefficients(fmt: &FmtChunk<'_>) -> AudioIOResult<Vec<(i32, i32)>> {
+    let ext = fmt.as_bytes();
+    // Extension layout: [18..20] wSamplesPerBlock, [20..22] wNumCoef, [22..] aCoef pairs.
+    if ext.len() < 22 {
+        return Err(AudioIOError::unsupported_format(
+            "MS ADPCM fmt chunk missing coefficient table",
+        ));
+    }
+    let num_coef = u16::from_le_bytes([ext[20], ext[21]]) as usize;
+    if ext.len() < 22 + num_coef * 4 {
+        return Err(AudioIOError::unsupported_format("MS ADPCM coefficient table truncated"));
+    }
+    if num_coef == 0 {
+        return Err(AudioIOError::unsupported_format("invalid MS ADPCM parameters"));
+    }
+    Ok((0..num_coef)
+        .map(|i| {
+            let o = 22 + i * 4;
+            (
+                i16::from_le_bytes([ext[o], ext[o + 1]]) as i32,
+                i16::from_le_bytes([ext[o + 2], ext[o + 3]]) as i32,
+            )
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -304,6 +386,244 @@ mod tests {
         let decoded = decode(&fmt, &block).expect("decode test block");
         assert_eq!(decoded, vec![0, 0, 16, 16]);
         assert_eq!(decoded.len(), decoded_sample_count(&fmt, block.len()));
+    }
+
+    // The block-at-a-time decoder written as one pass over the data, to check the decoder against.
+    fn reference_ms(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
+        let channels = fmt.channels() as usize;
+        let block_align = fmt.block_align() as usize;
+        let spb = samples_per_block(fmt)
+            .ok_or_else(|| AudioIOError::unsupported_format("MS ADPCM fmt chunk missing wSamplesPerBlock"))?;
+        let ext = fmt.as_bytes();
+
+        // Extension layout: [18..20] wSamplesPerBlock, [20..22] wNumCoef, [22..] aCoef pairs.
+        if ext.len() < 22 {
+            return Err(AudioIOError::unsupported_format(
+                "MS ADPCM fmt chunk missing coefficient table",
+            ));
+        }
+        let num_coef = u16::from_le_bytes([ext[20], ext[21]]) as usize;
+        if ext.len() < 22 + num_coef * 4 {
+            return Err(AudioIOError::unsupported_format("MS ADPCM coefficient table truncated"));
+        }
+        let coefs: Vec<(i32, i32)> = (0..num_coef)
+            .map(|i| {
+                let o = 22 + i * 4;
+                (
+                    i16::from_le_bytes([ext[o], ext[o + 1]]) as i32,
+                    i16::from_le_bytes([ext[o + 2], ext[o + 3]]) as i32,
+                )
+            })
+            .collect();
+        if coefs.is_empty() || block_align == 0 || channels == 0 {
+            return Err(AudioIOError::unsupported_format("invalid MS ADPCM parameters"));
+        }
+
+        let header_len = 7 * channels; // per channel: 1 predictor index + 2 delta + 2 samp1 + 2 samp2
+        let mut out = Vec::with_capacity(decoded_sample_count(fmt, data.len()));
+
+        for block in data.chunks_exact(block_align) {
+            if block.len() < header_len {
+                break;
+            }
+            let mut predictor = vec![0usize; channels];
+            let mut delta = vec![0i32; channels];
+            let mut samp1 = vec![0i32; channels];
+            let mut samp2 = vec![0i32; channels];
+
+            let mut pos = 0;
+            for p in predictor.iter_mut() {
+                // Clamp a bogus predictor index into the available coefficient set.
+                *p = (block[pos] as usize).min(coefs.len() - 1);
+                pos += 1;
+            }
+            for d in delta.iter_mut() {
+                *d = i16::from_le_bytes([block[pos], block[pos + 1]]) as i32;
+                pos += 2;
+            }
+            for s in samp1.iter_mut() {
+                *s = i16::from_le_bytes([block[pos], block[pos + 1]]) as i32;
+                pos += 2;
+            }
+            for s in samp2.iter_mut() {
+                *s = i16::from_le_bytes([block[pos], block[pos + 1]]) as i32;
+                pos += 2;
+            }
+
+            // The block header's two stored samples are the first two output samples (oldest first).
+            out.extend(samp2.iter().map(|&s| clamp_i16(s)));
+            out.extend(samp1.iter().map(|&s| clamp_i16(s)));
+
+            // Remaining samples come from the nibble stream: high nibble first within each byte,
+            // channels round-robin (stereo: high = left, low = right).
+            let nibbles_total = spb.saturating_sub(2) * channels;
+            let mut count = 0usize;
+            'block: for &byte in &block[pos..] {
+                for nib in [byte >> 4, byte & 0x0F] {
+                    if count >= nibbles_total {
+                        break 'block;
+                    }
+                    let ch = count % channels;
+                    let (c1, c2) = coefs[predictor[ch]];
+                    let signed = if nib >= 8 { nib as i32 - 16 } else { nib as i32 };
+                    let predict =
+                        ((i64::from(samp1[ch]) * i64::from(c1) + i64::from(samp2[ch]) * i64::from(c2)) / 256) as i32;
+                    let new = clamp_i16(predict + signed * delta[ch]) as i32;
+                    out.push(new as i16);
+
+                    let mut new_delta = ((MS_ADAPT[nib as usize] * delta[ch]) / 256).min(MS_MAX_DELTA);
+                    if new_delta < 16 {
+                        new_delta = 16;
+                    }
+                    delta[ch] = new_delta;
+                    samp2[ch] = samp1[ch];
+                    samp1[ch] = new;
+                    count += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn reference_ima(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
+        let channels = fmt.channels() as usize;
+        let block_align = fmt.block_align() as usize;
+        let spb = samples_per_block(fmt)
+            .ok_or_else(|| AudioIOError::unsupported_format("IMA ADPCM fmt chunk missing wSamplesPerBlock"))?;
+        if channels == 0 || block_align == 0 {
+            return Err(AudioIOError::unsupported_format("invalid IMA ADPCM parameters"));
+        }
+
+        let header_len = 4 * channels; // per channel: 2-byte initial sample + 1-byte index + 1 reserved
+        let mut out = Vec::with_capacity(decoded_sample_count(fmt, data.len()));
+
+        for block in data.chunks_exact(block_align) {
+            if block.len() < header_len {
+                break;
+            }
+            let mut predictor = vec![0i32; channels];
+            let mut index = vec![0i32; channels];
+
+            let mut pos = 0;
+            for ch in 0..channels {
+                predictor[ch] = i16::from_le_bytes([block[pos], block[pos + 1]]) as i32;
+                index[ch] = (block[pos + 2] as i32).clamp(0, 88);
+                pos += 4;
+            }
+
+            // Decode each channel into its own buffer, then interleave. Data is laid out in 4-byte
+            // (8-nibble) words, one channel per word, round-robin; nibbles are low-then-high.
+            let mut chan: Vec<Vec<i16>> = (0..channels)
+                .map(|ch| {
+                    let mut v = Vec::with_capacity(spb);
+                    v.push(clamp_i16(predictor[ch])); // the stored predictor is the first sample
+                    v
+                })
+                .collect();
+
+            let words = &block[header_len..];
+            let mut word_off = 0;
+            let mut ch = 0;
+            while word_off + 4 <= words.len() {
+                for &byte in &words[word_off..word_off + 4] {
+                    for nib in [byte & 0x0F, byte >> 4] {
+                        let step = IMA_STEP[index[ch] as usize];
+                        let mut diff = step >> 3;
+                        if nib & 4 != 0 {
+                            diff += step;
+                        }
+                        if nib & 2 != 0 {
+                            diff += step >> 1;
+                        }
+                        if nib & 1 != 0 {
+                            diff += step >> 2;
+                        }
+                        if nib & 8 != 0 {
+                            predictor[ch] -= diff;
+                        } else {
+                            predictor[ch] += diff;
+                        }
+                        predictor[ch] = predictor[ch].clamp(i16::MIN as i32, i16::MAX as i32);
+                        index[ch] = (index[ch] + IMA_INDEX[nib as usize]).clamp(0, 88);
+                        chan[ch].push(predictor[ch] as i16);
+                    }
+                }
+                word_off += 4;
+                ch = (ch + 1) % channels;
+            }
+
+            // Interleave, capped at the declared samples-per-block (and the shortest channel).
+            let frames = chan.iter().map(|c| c.len()).min().unwrap_or(0).min(spb);
+            for i in 0..frames {
+                for c in chan.iter() {
+                    out.push(c[i]);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Bytes from a fixed pseudo-random sequence.
+    fn noise(len: usize, seed: u32) -> Vec<u8> {
+        let mut x = seed.wrapping_mul(2_654_435_761) | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn decoder_matches_reference_on_random_blocks() {
+        for channels in [1u16, 2, 3] {
+            // Whole blocks with the declared frame count, and blocks whose bytes run out first.
+            for (block_align, spb) in [(256u16, 505u16), (64, 105), (64, 200), (60, 7)] {
+                let block_align = block_align * channels;
+                let data = noise(block_align as usize * 5 + 17, u32::from(block_align) + u32::from(spb));
+
+                let fmt_bytes = ima_fmt(channels, block_align, spb);
+                let fmt = FmtChunk::from_bytes(&fmt_bytes).expect("fmt");
+                let expected = reference_ima(&fmt, &data).expect("reference");
+                let decoded = decode(&fmt, &data).expect("decode");
+                assert_eq!(decoded, expected, "IMA {channels} channels, {block_align} {spb}");
+                assert_eq!(decoded.len(), decoded_sample_count(&fmt, data.len()));
+
+                // The usual coefficient pairs, with predictor indexes past the table clamped.
+                let mut fmt_bytes = ms_fmt(channels, block_align, spb, (256, 0));
+                let pairs: [(i16, i16); 7] = [
+                    (256, 0),
+                    (512, -256),
+                    (0, 0),
+                    (192, 64),
+                    (240, 0),
+                    (460, -208),
+                    (392, -232),
+                ];
+                fmt_bytes.truncate(20);
+                fmt_bytes.extend_from_slice(&7u16.to_le_bytes());
+                for (a, b) in pairs {
+                    fmt_bytes.extend_from_slice(&a.to_le_bytes());
+                    fmt_bytes.extend_from_slice(&b.to_le_bytes());
+                }
+                let fmt = FmtChunk::from_bytes(&fmt_bytes).expect("fmt");
+                let expected = reference_ms(&fmt, &data).expect("reference");
+                let decoded = decode(&fmt, &data).expect("decode");
+                // The one-pass decoder ends a block's samples part way through a frame when its
+                // bytes run out first; the block decoder ends at the last whole frame.
+                if expected.len().is_multiple_of(usize::from(channels)) && expected.len() == decoded.len() {
+                    assert_eq!(decoded, expected, "MS {channels} channels, {block_align} {spb}");
+                } else {
+                    let whole = AdpcmDecoder::new(&fmt).expect("decoder").frames_per_block() * usize::from(channels);
+                    for (d, e) in decoded.chunks(whole).zip(expected.chunks(whole)) {
+                        assert_eq!(d, &e[..d.len().min(e.len())]);
+                    }
+                }
+                assert_eq!(decoded.len(), decoded_sample_count(&fmt, data.len()));
+            }
+        }
     }
 
     #[test]

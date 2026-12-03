@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 - `open_streamed_any` opens a WAV, FLAC or AIFF file for streaming and returns a `StreamedAudioReader`. The reader implements `AudioStreamReader`, `AudioStreamRead` and `AudioFileMetadata`, so one code path can seek in and read samples from any of the three formats. `open_streamed_dyn` returns the same reader as a `Box<dyn AudioStreamReader>`, which can seek but cannot read samples.
 - AIFF: `StreamedAiffWriter` writes an AIFF file (AIFF-C for floats) a block of frames at a time and fills in the header on `finalize`. `create_streamed_aiff` and `create_streamed_aiff_writer` make one, and `create_streamed` and `create_streamed_with` write AIFF through the new `StreamedAudioWriter::Aiff` variant. Its output is byte for byte the same as `write_aiff`.
 
+- WAV: `StreamedWavFile` streams IMA and Microsoft ADPCM data, which it refused. It reads and decodes one block at a time and gives the same samples as a whole-file read, through `read_frames_into`, `read_interleaved_into`, `samples()`, `frames()` and `windows()`, with and without `Seek`. A seek into the middle of a block decodes that block from its start. A final block cut short is dropped, as in a whole-file read.
+
 ### Fixed
 - WAV: `WavFile::open` rejected files larger than 2 GiB.
 - `open_streamed_dyn` opens AIFF files.
@@ -15,7 +17,8 @@ All notable changes to this project will be documented in this file.
 - WAV, AIFF and FLAC streamed readers open and read sources that return a few bytes at a time, and retry interrupted reads.
 - After a failed read or seek, the streamed readers' position matches the next frame read. WAV and AIFF `read_frames_into` can be repeated without losing data.
 - AIFF: `StreamedAiffFile::new_forward_only` could read the unused bytes before the samples as audio when the `SSND` offset is not zero.
-- WAV: the streamed reader read A-law and mu-law bytes as 16-bit PCM, so the samples were wrong and only half of them were read. It decodes them as a whole-file read does. IMA and Microsoft ADPCM files cannot be streamed: `StreamedWavFile` returns `UnsupportedFormat` for them instead of wrong samples.
+- WAV: the streamed reader read A-law and mu-law bytes as 16-bit PCM, so the samples were wrong and only half of them were read. It decodes them as a whole-file read does.
+- WAV: Microsoft ADPCM decoding could overflow on damaged data, which panics in a debug build. The adaptive step size is now capped, and the prediction is computed in 64 bits.
 - WAV: `read`, `read_pyarray` and `read_pyarray_native` read A-law and mu-law samples as 16-bit PCM when the file has a chunk after its `data` chunk, so they returned wrong samples and read that chunk as audio. They now decode them. The NumPy fallback path also decodes A-law, mu-law and ADPCM data instead of copying the raw bytes.
 - WAV: `info` and `parse_wav_header_streaming` report the decoded sample count for ADPCM files (it was 0) and read the longer `fmt ` chunk of Microsoft ADPCM files, which they rejected.
 

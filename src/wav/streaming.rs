@@ -22,6 +22,7 @@ use crate::{
     types::{BaseAudioInfo, FileType, ValidatedSampleType},
     wav::{
         Companding, FormatCode,
+        adpcm::AdpcmDecoder,
         chunks::{
             BW64_CHUNK, ChunkDesc, ChunkID, DATA_CHUNK, DS64_CHUNK, FMT_CHUNK, RF64_CHUNK, RIFF_CHUNK, WAVE_CHUNK,
         },
@@ -35,9 +36,9 @@ use crate::{
 ///
 /// Unlike `WavFile` which loads or memory-maps the entire file, `StreamedWavFile`
 /// only parses headers at construction and reads audio frames incrementally.
-/// A-law and mu-law data decode to 16-bit PCM, as in a whole-file read. IMA and
-/// Microsoft ADPCM files cannot be streamed: construction returns
-/// [`AudioIOError::UnsupportedFormat`], and `WavFile` reads them.
+/// A-law, mu-law, IMA ADPCM and Microsoft ADPCM data decode to 16-bit PCM, as in a
+/// whole-file read. ADPCM is read and decoded one block at a time; a seek lands in the
+/// middle of a block by decoding that block from its start.
 /// This is ideal for:
 /// - Processing files larger than available memory
 /// - Real-time streaming applications
@@ -92,6 +93,8 @@ pub struct StreamedWavFile<R> {
     pub sample_type: ValidatedSampleType,
     /// A-law or mu-law: one byte per sample on disk, decoded to 16-bit PCM.
     companding: Option<Companding>,
+    /// ADPCM: blocks on disk, decoded to 16-bit PCM.
+    adpcm: Option<Box<AdpcmStream>>,
     /// Total number of samples (all channels)
     pub total_samples: usize,
     /// Total number of frames
@@ -114,6 +117,38 @@ pub struct StreamedWavFile<R> {
     leftover: Vec<u8>,
 }
 
+/// How far a streamed ADPCM read has got: the decoder, and the frames decoded but not yet returned.
+#[derive(Debug)]
+struct AdpcmStream {
+    decoder: AdpcmDecoder,
+    /// Decoded interleaved samples. Those before `start` have been returned.
+    decoded: Vec<i16>,
+    start: usize,
+    /// Frames to drop from the front of the next block decoded, because a seek landed inside it.
+    skip: usize,
+    /// The next block to read from the source.
+    next_block: usize,
+    /// The whole blocks in the `data` chunk. A block cut short at the end is not counted.
+    total_blocks: usize,
+}
+
+impl AdpcmStream {
+    fn new(decoder: AdpcmDecoder, total_blocks: usize) -> Box<Self> {
+        Box::new(Self {
+            decoder,
+            decoded: Vec::new(),
+            start: 0,
+            skip: 0,
+            next_block: 0,
+            total_blocks,
+        })
+    }
+}
+
+/// The most frames [`StreamedWavFile::read_interleaved_into`] decodes from ADPCM blocks at a time.
+/// It bounds the memory the decoded samples take, whatever the size of the read.
+const ADPCM_FILL_FRAMES: usize = 8192;
+
 /// Header fields shared by both [`StreamedWavFile::new`] (`Read + Seek`) and
 /// [`StreamedWavFile::new_forward_only`] (`Read` only) — everything that
 /// doesn't depend on whether the reader can seek.
@@ -128,6 +163,7 @@ struct WavHeaderParse {
     block_align: u16,
     sample_type: ValidatedSampleType,
     companding: Option<Companding>,
+    adpcm: Option<AdpcmDecoder>,
     /// Absolute byte offset (from stream start) where the `data` chunk's
     /// payload begins.
     data_offset: u64,
@@ -328,11 +364,11 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
 
     // Parse fmt chunk
     let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_bytes).map_err(AudioIOError::WavError)?;
-    if fmt_chunk.subformat_code().unwrap_or(fmt_chunk.format_code()).is_adpcm() {
-        return Err(AudioIOError::unsupported_format(
-            "ADPCM WAV data cannot be streamed; read the whole file with read() or WavFile",
-        ));
-    }
+    let adpcm = if fmt_chunk.subformat_code().unwrap_or(fmt_chunk.format_code()).is_adpcm() {
+        Some(AdpcmDecoder::new(&fmt_chunk)?)
+    } else {
+        None
+    };
     let sample_type = fmt_chunk.actual_sample_type()?;
     let companding = fmt_chunk.companding();
 
@@ -361,6 +397,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
         block_align,
         sample_type,
         companding,
+        adpcm,
         data_offset,
         declared_data_size,
         overshoot,
@@ -374,6 +411,30 @@ impl WavHeaderParse {
             1
         } else {
             self.sample_type.bytes_per_sample().get()
+        }
+    }
+
+    /// The total samples and frames in `data_size` bytes of samples (`None`: until the source
+    /// ends), and the ADPCM stream state if the data is ADPCM.
+    fn totals(&mut self, data_size: Option<u64>) -> (usize, usize, Option<Box<AdpcmStream>>) {
+        let channels = self.channels as usize;
+        let data_size = data_size.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        match self.adpcm.take() {
+            Some(decoder) => {
+                let (blocks, frames) = match data_size {
+                    Some(n) => (n / decoder.block_align(), decoder.decoded_frames(n)),
+                    None => (usize::MAX, usize::MAX / channels),
+                };
+                (
+                    frames.saturating_mul(channels),
+                    frames,
+                    Some(AdpcmStream::new(decoder, blocks)),
+                )
+            },
+            None => {
+                let samples = data_size.map_or(usize::MAX, |n| n / self.disk_sample_bytes());
+                (samples, samples / channels, None)
+            },
         }
     }
 }
@@ -421,7 +482,7 @@ where
     /// `stream_len` is the length of the source from its start; a buffered reader may already hold
     /// its first bytes.
     pub fn new_with_len(mut reader: R, file_path: PathBuf, stream_len: u64) -> AudioIOResult<Self> {
-        let parsed = parse_wav_header(&mut reader)?;
+        let mut parsed = parse_wav_header(&mut reader)?;
 
         // A streaming/unfinalised WAV stores 0xFFFFFFFF as the data-chunk size
         // placeholder; the real size is whatever bytes remain in the stream.
@@ -432,8 +493,7 @@ where
         } else {
             parsed.declared_data_size
         };
-        let total_samples = data_size as usize / parsed.disk_sample_bytes();
-        let total_frames = total_samples / parsed.channels as usize;
+        let (total_samples, total_frames, adpcm) = parsed.totals(Some(data_size));
 
         Ok(StreamedWavFile {
             reader,
@@ -448,6 +508,7 @@ where
             block_align: parsed.block_align,
             sample_type: parsed.sample_type,
             companding: parsed.companding,
+            adpcm,
             total_samples,
             total_frames,
             data_offset: parsed.data_offset,
@@ -476,9 +537,25 @@ where
             )));
         }
 
-        let byte_offset = frame as u64 * self.block_align as u64;
+        // ADPCM: seek to the start of the block holding the frame, and drop the frames before it
+        // once the block is decoded.
+        let (byte_offset, adpcm_position) = match &self.adpcm {
+            Some(adpcm) => {
+                let frames_per_block = adpcm.decoder.frames_per_block();
+                let block = frame / frames_per_block;
+                let byte_offset = block as u64 * adpcm.decoder.block_align() as u64;
+                (byte_offset, Some((block, frame % frames_per_block)))
+            },
+            None => (frame as u64 * self.block_align as u64, None),
+        };
         self.reader.seek(SeekFrom::Start(self.data_offset + byte_offset))?;
         self.leftover.clear();
+        if let (Some(adpcm), Some((block, skip))) = (self.adpcm.as_deref_mut(), adpcm_position) {
+            adpcm.decoded.clear();
+            adpcm.start = 0;
+            adpcm.next_block = block;
+            adpcm.skip = skip;
+        }
         self.current_frame = frame;
         Ok(())
     }
@@ -574,7 +651,12 @@ where
     where
         T: StandardSample + Copy + 'static,
     {
-        let byte_buf = vec![0u8; 512 * self.bytes_per_frame()];
+        // ADPCM samples are read through `read_interleaved_into`, which needs no byte buffer here.
+        let byte_buf = if self.adpcm.is_some() {
+            Vec::new()
+        } else {
+            vec![0u8; 512 * self.bytes_per_frame()]
+        };
         StreamedSampleIter {
             source: self,
             byte_buf,
@@ -603,14 +685,10 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     /// [`new_forward_only`](Self::new_forward_only) with an associated path
     /// for error messages and metadata.
     pub fn new_forward_only_with_path(mut reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
-        let parsed = parse_wav_header(&mut reader)?;
+        let mut parsed = parse_wav_header(&mut reader)?;
 
-        let total_samples = if parsed.declared_data_size == u32::MAX as u64 {
-            usize::MAX
-        } else {
-            (parsed.declared_data_size as usize) / parsed.disk_sample_bytes()
-        };
-        let total_frames = total_samples / parsed.channels as usize;
+        let data_size = (parsed.declared_data_size != u32::MAX as u64).then_some(parsed.declared_data_size);
+        let (total_samples, total_frames, adpcm) = parsed.totals(data_size);
 
         Ok(StreamedWavFile {
             reader,
@@ -625,6 +703,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             block_align: parsed.block_align,
             sample_type: parsed.sample_type,
             companding: parsed.companding,
+            adpcm,
             total_samples,
             total_frames,
             data_offset: 0,
@@ -659,7 +738,8 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         self.sample_rate.get()
     }
 
-    /// Get the bytes per frame (block_align).
+    /// Get the bytes per frame (block_align). For ADPCM data this is the size of one block of
+    /// frames.
     #[inline]
     pub const fn bytes_per_frame(&self) -> usize {
         self.block_align as usize
@@ -677,6 +757,72 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             1
         } else {
             self.sample_type.bytes_per_sample().get()
+        }
+    }
+
+    /// Decode ADPCM blocks until `frames` frames are waiting or the data ends. Returns the frames
+    /// waiting, which can be more than `frames`.
+    ///
+    /// On an error, the frames decoded before it are still waiting, and the bytes of a block read
+    /// in part are kept for the next read, so nothing is lost.
+    fn fill_adpcm(&mut self, frames: usize) -> AudioIOResult<usize> {
+        let channels = self.channels as usize;
+        let Some(adpcm) = self.adpcm.as_deref_mut() else {
+            return Ok(0);
+        };
+        loop {
+            let waiting = (adpcm.decoded.len() - adpcm.start) / channels;
+            if waiting >= frames || adpcm.next_block >= adpcm.total_blocks {
+                return Ok(waiting);
+            }
+            let block_align = adpcm.decoder.block_align();
+            let blocks = (frames - waiting + adpcm.skip)
+                .div_ceil(adpcm.decoder.frames_per_block())
+                .min(adpcm.total_blocks - adpcm.next_block);
+            let bytes = blocks * block_align;
+            if self.byte_buffer.len() < bytes {
+                self.byte_buffer.resize(bytes, 0);
+            }
+            let read = read_whole_frames(
+                &mut self.reader,
+                &mut self.leftover,
+                &mut self.byte_buffer[..bytes],
+                block_align,
+            )?;
+            if read == 0 {
+                return Ok(waiting);
+            }
+            // The samples already returned make way for the new ones.
+            adpcm.decoded.drain(..adpcm.start);
+            adpcm.start = 0;
+            for block in self.byte_buffer[..read].chunks_exact(block_align) {
+                adpcm.decoder.decode_block(block, &mut adpcm.decoded);
+            }
+            adpcm.next_block += read / block_align;
+            let dropped = adpcm.skip.min(adpcm.decoded.len() / channels);
+            adpcm.start = dropped * channels;
+            adpcm.skip -= dropped;
+        }
+    }
+
+    /// Write the `frames` frames just read into `out` as `T`, interleaved: from the byte buffer,
+    /// or the ADPCM frames waiting, which are then used up. The position is not moved.
+    fn decode_read<T>(&mut self, frames: usize, out: &mut [T])
+    where
+        T: StandardSample + 'static,
+    {
+        match self.adpcm.as_deref_mut() {
+            Some(adpcm) => {
+                let end = adpcm.start + frames * self.channels as usize;
+                for (o, &s) in out.iter_mut().zip(&adpcm.decoded[adpcm.start..end]) {
+                    *o = T::convert_from(s);
+                }
+                adpcm.start = end;
+            },
+            None => {
+                let bytes = &self.byte_buffer[..frames * self.block_align as usize];
+                decode_samples(self.sample_type, self.companding, bytes, out);
+            },
         }
     }
 
@@ -727,31 +873,33 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             return Ok(0);
         }
 
-        let bytes_to_read = frames_to_read * self.bytes_per_frame();
+        let frames_read = if self.adpcm.is_some() {
+            self.fill_adpcm(frames_to_read)?.min(frames_to_read)
+        } else {
+            let bytes_to_read = frames_to_read * self.bytes_per_frame();
 
-        // Resize byte buffer if needed (only grows, never shrinks during iteration)
-        if self.byte_buffer.len() < bytes_to_read {
-            self.byte_buffer.resize(bytes_to_read, 0);
-        }
+            // Resize byte buffer if needed (only grows, never shrinks during iteration)
+            if self.byte_buffer.len() < bytes_to_read {
+                self.byte_buffer.resize(bytes_to_read, 0);
+            }
 
-        // Read bytes from source (leftover overshoot first, if any)
-        let mut byte_buffer = std::mem::take(&mut self.byte_buffer);
-        let bytes_read = self.read_bytes(&mut byte_buffer[..bytes_to_read]);
-        self.byte_buffer = byte_buffer;
-        let bytes_read = bytes_read?;
-        let frames_read = bytes_read / self.bytes_per_frame();
+            // Read bytes from source (leftover overshoot first, if any)
+            let mut byte_buffer = std::mem::take(&mut self.byte_buffer);
+            let bytes_read = self.read_bytes(&mut byte_buffer[..bytes_to_read]);
+            self.byte_buffer = byte_buffer;
+            bytes_read? / self.bytes_per_frame()
+        };
 
         if frames_read == 0 {
             return Ok(0);
         }
 
         let channels = self.channels as usize;
-        let bytes = &self.byte_buffer[..bytes_read];
         // The buffer already holds `frames_read` frames: decode straight into its memory.
         let fits = buffer.samples_per_channel().get() == frames_read;
         if fits && channels == 1 {
             if let Some(out) = buffer.as_slice_mut() {
-                decode_samples(self.sample_type, self.companding, bytes, out);
+                self.decode_read(frames_read, out);
                 self.current_frame += frames_read;
                 return Ok(frames_read);
             }
@@ -764,7 +912,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             .map_or_else(Vec::new, |b| *b);
         scratch.clear();
         scratch.resize(frames_read * channels, T::default());
-        decode_samples(self.sample_type, self.companding, bytes, &mut scratch);
+        self.decode_read(frames_read, &mut scratch);
 
         match (fits, buffer.as_slice_mut()) {
             (true, Some(out)) => {
@@ -812,6 +960,22 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             return Ok(0);
         }
         let target = &mut out[..frames_to_read * channels];
+
+        if self.adpcm.is_some() {
+            // Decoded a bounded number of frames at a time; an error keeps the frames before it.
+            let mut done = 0;
+            while done < frames_to_read {
+                let want = (frames_to_read - done).min(ADPCM_FILL_FRAMES);
+                let frames = self.fill_adpcm(want)?.min(want);
+                if frames == 0 {
+                    break;
+                }
+                self.decode_read(frames, &mut target[done * channels..(done + frames) * channels]);
+                self.current_frame += frames;
+                done += frames;
+            }
+            return Ok(done);
+        }
 
         let native = cfg!(target_endian = "little")
             && self.companding.is_none()
@@ -1568,6 +1732,19 @@ where
             return None;
         }
 
+        if self.source.adpcm.is_some() {
+            self.sample_buf
+                .resize(512 * self.source.channels as usize, T::default());
+            let frames = match self.source.read_interleaved_into(&mut self.sample_buf) {
+                Err(e) => return Some(Err(e)),
+                Ok(0) => return None,
+                Ok(n) => n,
+            };
+            self.sample_buf.truncate(frames * self.source.channels as usize);
+            self.pos = 1;
+            return Some(Ok(self.sample_buf[0]));
+        }
+
         let bpf = self.source.bytes_per_frame();
         let frames_to_read = (self.byte_buf.len() / bpf).min(self.source.remaining_frames());
         let bytes_to_read = frames_to_read * bpf;
@@ -1710,8 +1887,8 @@ mod tests {
         assert_eq!(channels, 2);
 
         for chunk in [1usize, 100, 4096] {
-            let mut s = StreamedWavFile::new(BufReader::new(File::open("resources/test.wav").expect("open")))
-                .expect("new");
+            let mut s =
+                StreamedWavFile::new(BufReader::new(File::open("resources/test.wav").expect("open"))).expect("new");
             let rate = NonZeroU32::new(s.sample_rate()).expect("rate");
             let n = NonZeroUsize::new(chunk).expect("chunk");
             let mut buf = AudioSamples::<f32>::zeros_multi(audio_samples::channels!(2), n, rate);

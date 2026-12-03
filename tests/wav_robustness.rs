@@ -366,27 +366,6 @@ fn streamed_companded_reads_match_whole_file_reads() {
     }
 }
 
-#[test]
-fn streamed_adpcm_is_refused() {
-    use audio_samples_io::wav::StreamedWavFile;
-
-    let mut fmt_data = vec![0u8; 20];
-    fmt_data[0..2].copy_from_slice(&0x0011u16.to_le_bytes());
-    fmt_data[2..4].copy_from_slice(&1u16.to_le_bytes());
-    fmt_data[4..8].copy_from_slice(&8000u32.to_le_bytes());
-    fmt_data[12..14].copy_from_slice(&8u16.to_le_bytes());
-    fmt_data[14..16].copy_from_slice(&4u16.to_le_bytes());
-    fmt_data[16..18].copy_from_slice(&2u16.to_le_bytes());
-    fmt_data[18..20].copy_from_slice(&9u16.to_le_bytes());
-    let fmt = fmt_chunk_raw(&fmt_data);
-    let data = [0x64u8, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00];
-    let bytes = assemble(&fmt, &data, None, None, &[]);
-
-    let err = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect_err("ADPCM cannot be streamed");
-    assert!(err.to_string().contains("ADPCM"), "{err}");
-    assert!(StreamedWavFile::new_forward_only(bytes.as_slice()).is_err());
-}
-
 /// A LIST chunk written after the `data` chunk, longer than the data in the tests that use it.
 fn list_chunk() -> Vec<u8> {
     let mut v = Vec::new();
