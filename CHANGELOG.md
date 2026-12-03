@@ -23,6 +23,7 @@ All notable changes to this project will be documented in this file.
 - WAV: `info` and `parse_wav_header_streaming` report the decoded sample count for ADPCM files (it was 0) and read the longer `fmt ` chunk of Microsoft ADPCM files, which they rejected.
 
 ### Changed
+- `StreamedAudioWriter` is `#[non_exhaustive]`, as `StreamedAudioReader` is, so a `match` on it outside this crate needs a `_` arm. Later formats can then be added without breaking such code.
 - WAV: `StreamedWavFile::read_frames_into` decodes into the buffer's own memory when the buffer already holds as many frames as are read, and keeps its work buffer between calls, so repeated reads do not allocate. A read that changes the buffer's length, such as the last short one, still replaces the buffer's samples.
 
 ## 0.4.0

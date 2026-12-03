@@ -222,6 +222,7 @@ where
 /// ```
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum StreamedAudioWriter<W>
 where
     W: WriteSeek,
