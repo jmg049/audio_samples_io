@@ -676,7 +676,8 @@ where
 ///
 /// Returns a [`StreamedAudioReader`], which implements [`AudioStreamReader`] for position and
 /// seeking and [`AudioStreamRead`](traits::AudioStreamRead) for decoding samples, so the same code
-/// reads every format. WAV files are opened as by [`open_streamed`] when the `wav` feature is on.
+/// reads every format.
+#[cfg_attr(feature = "wav", doc = r#" WAV files are opened as by [`open_streamed`]."#)]
 ///
 /// # Errors
 ///
