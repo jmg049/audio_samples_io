@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - WAV: `info` and `parse_wav_header_streaming` report the decoded sample count for ADPCM files (it was 0) and read the longer `fmt ` chunk of Microsoft ADPCM files, which they rejected.
 
 ### Changed
+- Cargo.toml declares `rust-version = "1.95"`, the lowest Rust that builds the crate. The dependencies `audio_samples` 3.0, `non-empty-slice` 0.6 and `non-empty-iter` 0.3 set it.
 - The NumPy tests are ignored by plain `cargo test`, with a reason that names `./numpy_tests.sh`. That script runs them against a Python that has NumPy. When NumPy is missing, they now fail. Before, they passed without checking anything.
 - `StreamedAudioWriter` is `#[non_exhaustive]`, as `StreamedAudioReader` is, so a `match` on it outside this crate needs a `_` arm. Later formats can then be added without breaking such code.
 - WAV: `StreamedWavFile::read_frames_into` decodes into the buffer's own memory when the buffer already holds as many frames as are read, and keeps its work buffer between calls, so repeated reads do not allocate. A read that changes the buffer's length, such as the last short one, still replaces the buffer's samples.

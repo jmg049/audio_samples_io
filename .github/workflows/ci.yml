@@ -1,6 +1,6 @@
-# Formatting, clippy and the tests on every push to main and every pull request.
-# Clippy runs once per feature set, and every warning fails the job. Lint levels are
-# set in .cargo/config.toml.
+# Formatting, the minimum supported Rust version, clippy, the tests and the NumPy tests on
+# every push to main and every pull request. Clippy runs once per feature set, and every
+# warning fails the job. Lint levels are set in .cargo/config.toml.
 name: CI
 
 on:
@@ -13,9 +13,31 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: "1.99.1"
+  RUST_TOOLCHAIN: stable
 
 jobs:
+  # Builds with exactly the toolchain declared as `rust-version` in Cargo.toml, for the
+  # feature sets the clippy job uses.
+  msrv:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
+          test -n "$msrv"
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          rustup default "$msrv"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: msrv
+      - run: cargo check --lib
+      - run: cargo check --lib --features full
+      - run: cargo check --lib --features full,numpy
+      - run: cargo check --lib --no-default-features
+
   fmt:
     runs-on: ubuntu-24.04
     steps:
@@ -75,3 +97,26 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --features full
+
+  # The NumPy tests in src/python.rs, which plain `cargo test` lists as ignored.
+  numpy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: numpy
+      - name: Make a virtual environment with NumPy
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install numpy
+      - run: ./numpy_tests.sh
