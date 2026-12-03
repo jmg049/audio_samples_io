@@ -438,7 +438,8 @@ impl<'a> AudioFileMetadata for FlacFile<'a> {
     }
 
     fn total_samples(&self) -> usize {
-        self.total_samples as usize
+        // STREAMINFO counts samples per channel.
+        (self.total_samples as usize).saturating_mul(usize::from(self.num_channels()))
     }
 
     fn duration(&self) -> AudioIOResult<Duration> {
@@ -1136,6 +1137,21 @@ mod tests {
 
         let err = mse(&i16_as_f64, &interleaved_f64);
         assert!(err < 1e-3, "MSE between i16-converted-to-f64 and raw f64 was {err}");
+    }
+
+    /// `total_samples` counts every channel, as `base_info` does.
+    #[test]
+    fn test_flac_total_samples_counts_all_channels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stereo.flac");
+        let audio =
+            AudioSamples::new_multi_channel(ndarray::Array2::<i16>::zeros((2, 1000)), sample_rate!(44100)).unwrap();
+        write_flac(File::create(&path).unwrap(), &audio, CompressionLevel::FASTEST).unwrap();
+        let flac = FlacFile::open_with_options(&path, OpenOptions::default()).unwrap();
+        let info = flac.base_info().unwrap();
+        assert_eq!(info.channels, 2);
+        assert_eq!(flac.total_samples(), info.total_samples);
+        assert_eq!(flac.samples_per_channel().unwrap() as u64, flac.stream_info().total_samples);
     }
 
     #[test]
