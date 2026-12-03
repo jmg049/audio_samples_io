@@ -306,3 +306,83 @@ fn trailing_chunk_after_data_is_ignored() {
     let bytes = assemble(&fmt, &data, None, None, &trailing);
     assert_eq!(read_i16(&bytes, "trailing"), vec![1, 2, 3, 4]);
 }
+
+/// Every sample of a WAV read through the streamed reader, `chunk` frames at a time.
+fn streamed_i16(bytes: &[u8], chunk: usize) -> audio_samples_io::error::AudioIOResult<Vec<i16>> {
+    use audio_samples::AudioSamples;
+    use audio_samples_io::wav::StreamedWavFile;
+    use std::num::{NonZeroU32, NonZeroUsize};
+
+    let mut s = StreamedWavFile::new(std::io::Cursor::new(bytes.to_vec()))?;
+    let channels = NonZeroU32::new(u32::from(s.num_channels())).expect("channels");
+    let rate = NonZeroU32::new(s.sample_rate()).expect("sample rate");
+    let chunk = NonZeroUsize::new(chunk).expect("chunk");
+    let mut buf = AudioSamples::<i16>::zeros_multi(channels, chunk, rate);
+    let mut out = Vec::new();
+    while s.read_frames_into(&mut buf, chunk)? > 0 {
+        out.extend(buf.to_interleaved_vec().into_vec());
+    }
+    Ok(out)
+}
+
+#[test]
+fn streamed_companded_reads_match_whole_file_reads() {
+    use audio_samples_io::wav::StreamedWavFile;
+
+    let data: Vec<u8> = (0..=255u8).chain(0..=200u8).collect();
+    for (format, name) in [(0x0007u16, "s_mulaw"), (0x0006, "s_alaw")] {
+        for channels in [1u16, 2] {
+            let mut data = data.clone();
+            data.truncate(data.len() / channels as usize * channels as usize);
+            let fmt = fmt_chunk(format, channels, 8_000, 8);
+            let bytes = assemble(&fmt, &data, None, None, &[]);
+            let expected = read_i16(&bytes, name);
+            assert_eq!(expected.len(), data.len());
+            for chunk in [1, 7, 64, 4096] {
+                assert_eq!(
+                    streamed_i16(&bytes, chunk).expect("streamed read"),
+                    expected,
+                    "{name} channels {channels} chunk {chunk}"
+                );
+            }
+
+            // The interleaved and per-sample reads decode the same values.
+            let mut s = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect("open");
+            assert_eq!(s.total_frames(), data.len() / channels as usize);
+            let mut out = vec![0i16; data.len()];
+            let frames = s.read_interleaved_into(&mut out).expect("interleaved");
+            assert_eq!(frames * channels as usize, data.len());
+            assert_eq!(out, expected);
+
+            let mut s = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect("open");
+            let samples: Vec<i16> = s.samples::<i16>().collect::<Result<_, _>>().expect("samples");
+            assert_eq!(samples, expected);
+
+            let mut s = StreamedWavFile::new_forward_only(bytes.as_slice()).expect("forward only");
+            let mut out = vec![0i16; data.len()];
+            s.read_interleaved_into(&mut out).expect("forward-only read");
+            assert_eq!(out, expected);
+        }
+    }
+}
+
+#[test]
+fn streamed_adpcm_is_refused() {
+    use audio_samples_io::wav::StreamedWavFile;
+
+    let mut fmt_data = vec![0u8; 20];
+    fmt_data[0..2].copy_from_slice(&0x0011u16.to_le_bytes());
+    fmt_data[2..4].copy_from_slice(&1u16.to_le_bytes());
+    fmt_data[4..8].copy_from_slice(&8000u32.to_le_bytes());
+    fmt_data[12..14].copy_from_slice(&8u16.to_le_bytes());
+    fmt_data[14..16].copy_from_slice(&4u16.to_le_bytes());
+    fmt_data[16..18].copy_from_slice(&2u16.to_le_bytes());
+    fmt_data[18..20].copy_from_slice(&9u16.to_le_bytes());
+    let fmt = fmt_chunk_raw(&fmt_data);
+    let data = [0x64u8, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00];
+    let bytes = assemble(&fmt, &data, None, None, &[]);
+
+    let err = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect_err("ADPCM cannot be streamed");
+    assert!(err.to_string().contains("ADPCM"), "{err}");
+    assert!(StreamedWavFile::new_forward_only(bytes.as_slice()).is_err());
+}

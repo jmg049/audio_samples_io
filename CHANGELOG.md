@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - WAV, AIFF and FLAC streamed readers open and read sources that return a few bytes at a time, and retry interrupted reads.
 - After a failed read or seek, the streamed readers' position matches the next frame read. WAV and AIFF `read_frames_into` can be repeated without losing data.
 - AIFF: `StreamedAiffFile::new_forward_only` could read the unused bytes before the samples as audio when the `SSND` offset is not zero.
+- WAV: the streamed reader read A-law and mu-law bytes as 16-bit PCM, so the samples were wrong and only half of them were read. It decodes them as a whole-file read does. IMA and Microsoft ADPCM files cannot be streamed: `StreamedWavFile` returns `UnsupportedFormat` for them instead of wrong samples.
 
 ## 0.4.0
 

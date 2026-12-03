@@ -221,7 +221,7 @@ impl<'a> FmtChunk<'a> {
     }
 
     /// The format code in the SubFormat GUID of an extensible chunk, or None for a base FMT.
-    const fn subformat_code(&self) -> Option<FormatCode> {
+    pub(crate) const fn subformat_code(&self) -> Option<FormatCode> {
         match self {
             FmtChunk::Base(_) | FmtChunk::Extended(_) => None,
             // WAVEFORMATEXTENSIBLE layout (40 bytes total):

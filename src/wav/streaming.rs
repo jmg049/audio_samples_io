@@ -21,7 +21,7 @@ use crate::{
     traits::{AudioFileMetadata, AudioInfoMarker, AudioStreamRead, AudioStreamReader},
     types::{BaseAudioInfo, FileType, ValidatedSampleType},
     wav::{
-        FormatCode,
+        Companding, FormatCode,
         chunks::{
             BW64_CHUNK, ChunkDesc, ChunkID, DATA_CHUNK, DS64_CHUNK, FMT_CHUNK, RF64_CHUNK, RIFF_CHUNK, WAVE_CHUNK,
         },
@@ -35,6 +35,9 @@ use crate::{
 ///
 /// Unlike `WavFile` which loads or memory-maps the entire file, `StreamedWavFile`
 /// only parses headers at construction and reads audio frames incrementally.
+/// A-law and mu-law data decode to 16-bit PCM, as in a whole-file read. IMA and
+/// Microsoft ADPCM files cannot be streamed: construction returns
+/// [`AudioIOError::UnsupportedFormat`], and `WavFile` reads them.
 /// This is ideal for:
 /// - Processing files larger than available memory
 /// - Real-time streaming applications
@@ -87,6 +90,8 @@ pub struct StreamedWavFile<R> {
     pub block_align: u16,
     /// Validated sample type
     pub sample_type: ValidatedSampleType,
+    /// A-law or mu-law: one byte per sample on disk, decoded to 16-bit PCM.
+    companding: Option<Companding>,
     /// Total number of samples (all channels)
     pub total_samples: usize,
     /// Total number of frames
@@ -119,6 +124,7 @@ struct WavHeaderParse {
     byte_rate: u32,
     block_align: u16,
     sample_type: ValidatedSampleType,
+    companding: Option<Companding>,
     /// Absolute byte offset (from stream start) where the `data` chunk's
     /// payload begins.
     data_offset: u64,
@@ -319,7 +325,13 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
 
     // Parse fmt chunk
     let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_bytes).map_err(AudioIOError::WavError)?;
+    if fmt_chunk.subformat_code().unwrap_or(fmt_chunk.format_code()).is_adpcm() {
+        return Err(AudioIOError::unsupported_format(
+            "ADPCM WAV data cannot be streamed; read the whole file with read() or WavFile",
+        ));
+    }
     let sample_type = fmt_chunk.actual_sample_type()?;
+    let companding = fmt_chunk.companding();
 
     let (format_code, channels, sample_rate, byte_rate, block_align, bits_per_sample) = fmt_chunk.fmt_chunk();
     let sample_rate = NonZeroU32::new(sample_rate).ok_or_else(|| {
@@ -345,10 +357,22 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
         byte_rate,
         block_align,
         sample_type,
+        companding,
         data_offset,
         declared_data_size,
         overshoot,
     })
+}
+
+impl WavHeaderParse {
+    /// Bytes one sample takes in the `data` chunk.
+    fn disk_sample_bytes(&self) -> usize {
+        if self.companding.is_some() {
+            1
+        } else {
+            self.sample_type.bytes_per_sample().get()
+        }
+    }
 }
 
 impl<R> StreamedWavFile<R>
@@ -405,7 +429,7 @@ where
         } else {
             parsed.declared_data_size
         };
-        let total_samples = data_size as usize / parsed.sample_type.bytes_per_sample();
+        let total_samples = data_size as usize / parsed.disk_sample_bytes();
         let total_frames = total_samples / parsed.channels as usize;
 
         Ok(StreamedWavFile {
@@ -420,6 +444,7 @@ where
             byte_rate: parsed.byte_rate,
             block_align: parsed.block_align,
             sample_type: parsed.sample_type,
+            companding: parsed.companding,
             total_samples,
             total_frames,
             data_offset: parsed.data_offset,
@@ -579,7 +604,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         let total_samples = if parsed.declared_data_size == u32::MAX as u64 {
             usize::MAX
         } else {
-            (parsed.declared_data_size as usize) / parsed.sample_type.bytes_per_sample()
+            (parsed.declared_data_size as usize) / parsed.disk_sample_bytes()
         };
         let total_frames = total_samples / parsed.channels as usize;
 
@@ -595,6 +620,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
             byte_rate: parsed.byte_rate,
             block_align: parsed.block_align,
             sample_type: parsed.sample_type,
+            companding: parsed.companding,
             total_samples,
             total_frames,
             data_offset: 0,
@@ -638,6 +664,15 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     #[inline]
     pub const fn num_channels(&self) -> u16 {
         self.channels
+    }
+
+    /// Bytes one sample takes in the `data` chunk.
+    fn disk_sample_bytes(&self) -> usize {
+        if self.companding.is_some() {
+            1
+        } else {
+            self.sample_type.bytes_per_sample().get()
+        }
     }
 
     /// Fill `buf` with whole frames; see [`read_whole_frames`].
@@ -737,6 +772,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         let target = &mut out[..frames_to_read * channels];
 
         let native = cfg!(target_endian = "little")
+            && self.companding.is_none()
             && match self.sample_type {
                 ValidatedSampleType::U8 => TypeId::of::<T>() == TypeId::of::<u8>(),
                 ValidatedSampleType::I16 => TypeId::of::<T>() == TypeId::of::<i16>(),
@@ -746,10 +782,11 @@ impl<R: std::io::Read> StreamedWavFile<R> {
                 ValidatedSampleType::F64 => TypeId::of::<T>() == TypeId::of::<f64>(),
             };
 
+        let frame_bytes = channels * self.disk_sample_bytes();
         let mut source = FrameSource {
             leftover: &self.leftover,
             reader: &mut self.reader,
-            frame_bytes: channels * self.sample_type.bytes_per_sample().get(),
+            frame_bytes,
             count: 0,
             partial: Vec::new(),
             error: None,
@@ -761,6 +798,8 @@ impl<R: std::io::Read> StreamedWavFile<R> {
                 std::slice::from_raw_parts_mut(target.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(target))
             };
             read_full(&mut source, bytes)?;
+        } else if let Some(companding) = self.companding {
+            read_companded(&mut source, companding, target)?;
         } else {
             read_converted(&mut source, self.sample_type, target)?;
         }
@@ -790,6 +829,10 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         T: StandardSample + 'static,
     {
         out.clear();
+        if let Some(companding) = self.companding {
+            out.extend(bytes.iter().map(|&b| T::convert_from(companding.decode(b))));
+            return;
+        }
         match self.sample_type {
             ValidatedSampleType::U8 => out.extend(bytes.iter().map(|&b| T::convert_from(b))),
             ValidatedSampleType::I16 => out.extend(
@@ -1058,6 +1101,28 @@ where
     } else {
         Ok(written.into_inner().min(total.saturating_sub(1)))
     }
+}
+
+/// Fill `out` from A-law or mu-law bytes in `reader`, one byte per sample. Returns the samples written.
+fn read_companded<R, T>(reader: &mut R, companding: Companding, out: &mut [T]) -> std::io::Result<usize>
+where
+    R: std::io::Read,
+    T: StandardSample + 'static,
+{
+    let mut buf = [0u8; 8192];
+    let mut written = 0;
+    while written < out.len() {
+        let want = buf.len().min(out.len() - written);
+        let n = read_full(reader, &mut buf[..want])?;
+        for (o, &b) in out[written..written + n].iter_mut().zip(&buf[..n]) {
+            *o = T::convert_from(companding.decode(b));
+        }
+        written += n;
+        if n < want {
+            break;
+        }
+    }
+    Ok(written)
 }
 
 /// Samples per block for [`read_in_place`] from the page cache, where a block stays in the cache
