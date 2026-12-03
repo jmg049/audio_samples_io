@@ -11,11 +11,21 @@
 //! other rate, such as 44.1 kHz, is refused with an error rather than resampled: resample it
 //! first, for example with `audio_samples::resample`.
 //!
-//! Reading always gives 48 kHz audio, the rate Opus decodes at, whatever rate the audio had
-//! before it was encoded. [`info`](crate::info) and every read report 48 kHz, and the length
-//! is in 48 kHz frames: a file written from `n` frames at 16 kHz reads as `3 * n` frames.
-//! The original rate is in the file header; [`OpusFileInfo::input_sample_rate`] reports it, so
-//! a caller that wants the original rate can resample the 48 kHz audio back to it.
+//! Reading keeps the rate the audio was written at. The file header records that rate (its
+//! input sample rate), and when it is 8, 12, 16, 24 or 48 kHz the file decodes at it, so a
+//! file written from `n` frames at 16 kHz reads back as `n` frames at 16 kHz. When the header
+//! records any other rate, the file decodes at 48 kHz, the rate Opus defines. Files from other
+//! encoders often do this: they record 44.1 kHz for audio they resampled to 48 kHz before
+//! encoding, or 0 for an unknown rate.
+//!
+//! [`OpusReadOptions::sample_rate`] picks the decode rate instead: 48 kHz, or any of the other
+//! four rates, whatever the header says. [`OpusFile::open_with_read_options`],
+//! [`StreamedOpusFile::with_options`] and
+//! [`open_streamed_opus_with_options`](crate::open_streamed_opus_with_options) take it.
+//!
+//! [`info`](crate::info), the length of a file and every read use the decode rate: lengths
+//! count frames at that rate, and the streamed reader's positions and seeks do too. The rate in
+//! the header stays available as [`OpusFileInfo::input_sample_rate`].
 //!
 //! # Sample type
 //!
@@ -44,24 +54,24 @@ pub use streaming_writer::StreamedOpusWriter;
 
 use crate::error::{AudioIOError, AudioIOResult};
 
-/// The sample rate Opus files decode to.
+/// The sample rate Opus defines: files whose header records a rate outside
+/// [`OPUS_INPUT_RATES`] decode at it.
 pub const OPUS_SAMPLE_RATE: u32 = 48_000;
 
-/// The sample rates this crate encodes from, in Hz.
+/// The sample rates this crate encodes from and decodes to, in Hz.
 pub const OPUS_INPUT_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
 /// The bit rate of [`write_opus`] and [`StreamedOpusWriter::new`]: 64 kb/s.
 pub const DEFAULT_BITRATE: u32 = 64_000;
 
-/// Frames decoded per step: 100 ms at 48 kHz. Encoding takes the same count of frames at 48 kHz
-/// and the same duration at lower rates.
+/// Frames decoded per step: 100 ms at 48 kHz, and longer at lower rates. Encoding takes the
+/// same count of frames at 48 kHz and the same duration at lower rates.
 const BLOCK_FRAMES: usize = 4_800;
 
 /// Writes `audio` to `writer` as an Ogg Opus file at `bitrate` bits per second.
 ///
-/// `audio` is coded at its own sample rate, which must be one of [`OPUS_INPUT_RATES`]. The
-/// file decodes back to the same duration: a 48 kHz read of it has `audio`'s frame count
-/// scaled by `48000 / rate`.
+/// `audio` is coded at its own sample rate, which must be one of [`OPUS_INPUT_RATES`]. A read of
+/// the file gives back that rate and exactly `audio`'s number of frames.
 ///
 /// # Errors
 ///
@@ -101,6 +111,51 @@ where
     out.clear();
     for frame in view.columns() {
         out.extend(frame.iter().map(|&s| ConvertTo::<f32>::convert_to(s)));
+    }
+}
+
+/// How to read an Ogg Opus file: the options of [`OpusFile::open_with_read_options`],
+/// [`OpusFile::from_bytes_with_options`], [`StreamedOpusFile::with_options`] and
+/// [`open_streamed_opus_with_options`](crate::open_streamed_opus_with_options).
+///
+/// # Example
+///
+/// ```no_run
+/// use audio_samples::AudioSamples;
+/// use audio_samples_io::{opus::{OpusFile, OpusReadOptions}, traits::AudioFileRead};
+///
+/// // Decode at 48 kHz, whatever rate the file was written at.
+/// let options = OpusReadOptions { sample_rate: Some(48_000) };
+/// let file = OpusFile::open_with_read_options("speech.opus", options)?;
+/// let audio: AudioSamples<'_, f32> = file.read()?;
+/// assert_eq!(audio.sample_rate().get(), 48_000);
+/// # Ok::<(), audio_samples_io::AudioIOError>(())
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpusReadOptions {
+    /// The rate to decode at, in Hz: one of [`OPUS_INPUT_RATES`]. `None`, the default, uses the
+    /// input rate in the file header when it is one of those rates, and 48 kHz otherwise.
+    pub sample_rate: Option<u32>,
+}
+
+/// A decoder over `reader` at the rate `options` picks.
+///
+/// # Errors
+///
+/// Returns an error if `options` names a rate Opus cannot decode to, or the headers are not
+/// valid Ogg Opus.
+pub(crate) fn open_decoder<R>(reader: R, options: OpusReadOptions) -> AudioIOResult<OggOpusStreamDecoder<R>>
+where
+    R: std::io::Read,
+{
+    match options.sample_rate {
+        None => OggOpusStreamDecoder::at_input_rate(reader).map_err(opus_error),
+        Some(rate) if OPUS_INPUT_RATES.contains(&rate) => {
+            OggOpusStreamDecoder::try_with_rate(reader, rate).map_err(opus_error)
+        },
+        Some(rate) => Err(AudioIOError::unsupported_format(format!(
+            "Opus decodes to 8000, 12000, 16000, 24000 or 48000 Hz, not {rate} Hz"
+        ))),
     }
 }
 
@@ -234,12 +289,17 @@ where
     Ok(())
 }
 
-/// Builds 48 kHz `AudioSamples` from planar samples.
-pub(crate) fn planar_to_audio<'a, T>(planar: Vec<T>, channels: usize) -> AudioIOResult<AudioSamples<'a, T>>
+/// Builds `AudioSamples` at `sample_rate` from planar samples.
+pub(crate) fn planar_to_audio<'a, T>(
+    planar: Vec<T>,
+    channels: usize,
+    sample_rate: u32,
+) -> AudioIOResult<AudioSamples<'a, T>>
 where
     T: StandardSample,
 {
-    let rate = audio_samples::sample_rate!(48_000);
+    let rate = std::num::NonZeroU32::new(sample_rate)
+        .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "the decode rate is 0"))?;
     if channels == 1 {
         Ok(AudioSamples::new_mono(ndarray::Array1::from_vec(planar), rate)?)
     } else {

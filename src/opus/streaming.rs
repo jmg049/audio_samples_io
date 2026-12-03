@@ -10,7 +10,7 @@ use audio_samples::{AudioSamples, traits::StandardSample};
 use ruopus::ogg::OggOpusStreamDecoder;
 
 use super::{
-    OPUS_SAMPLE_RATE, OpusFileInfo, decode_planar, decode_planar_into, file_info, opus_error,
+    OpusFileInfo, OpusReadOptions, decode_planar, decode_planar_into, file_info, open_decoder, opus_error,
     opus_file::{base_info, frames_duration},
     stream_frames,
 };
@@ -25,7 +25,9 @@ use crate::{
 /// source.
 ///
 /// It holds about one Ogg page of the input, so memory use does not depend on the length of
-/// the stream. Frames come out at 48 kHz; see the [module docs](super).
+/// the stream. Frames come out at the rate the audio was written at, or at the rate
+/// [`OpusReadOptions`] picks; see the [module docs](super). Positions, lengths and seeks count
+/// frames at that rate.
 ///
 /// [`seek_to_frame`](AudioStreamReader::seek_to_frame) lands on the exact frame. The decoder
 /// starts again 80 ms before it, so the first samples after a seek can differ very slightly
@@ -39,6 +41,8 @@ where
     decoder: Box<OggOpusStreamDecoder<R>>,
     file_path: PathBuf,
     channels: u16,
+    /// The rate frames decode at.
+    sample_rate: u32,
     total_frames: usize,
     info: OpusFileInfo,
     /// Interleaved `f32` samples of one decoding step, kept between reads.
@@ -53,6 +57,7 @@ where
         f.debug_struct("StreamedOpusFile")
             .field("file_path", &self.file_path)
             .field("channels", &self.channels)
+            .field("sample_rate", &self.sample_rate)
             .field("current_frame", &self.decoder.position())
             .field("total_frames", &self.total_frames)
             .finish_non_exhaustive()
@@ -63,7 +68,8 @@ impl<R> StreamedOpusFile<R>
 where
     R: ReadSeek,
 {
-    /// Reads the stream's headers and finds its length, which reads the last page.
+    /// Reads the stream's headers and finds its length, which reads the last page. Uses the
+    /// default [`OpusReadOptions`].
     ///
     /// # Errors
     ///
@@ -79,14 +85,26 @@ where
     ///
     /// As [`new`](Self::new).
     pub fn new_with_path(reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
-        let mut decoder = OggOpusStreamDecoder::new(reader).map_err(opus_error)?;
+        Self::with_options(reader, file_path, OpusReadOptions::default())
+    }
+
+    /// As [`new_with_path`](Self::new_with_path), decoding at the rate `options` picks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `options` names a rate Opus cannot decode to, the headers are not
+    /// valid Ogg Opus, or reading fails.
+    pub fn with_options(reader: R, file_path: PathBuf, options: OpusReadOptions) -> AudioIOResult<Self> {
+        let mut decoder: OggOpusStreamDecoder<R> = open_decoder(reader, options)?;
         let channels = u16::from(decoder.head().channel_count);
+        let sample_rate = decoder.sample_rate();
         let total_frames = stream_frames(&mut decoder)?;
         let info = file_info(decoder.head(), decoder.tags());
         Ok(StreamedOpusFile {
             decoder: Box::new(decoder),
             file_path,
             channels,
+            sample_rate,
             total_frames,
             info,
             scratch: Vec::new(),
@@ -96,6 +114,11 @@ where
     /// The header information specific to Opus.
     pub const fn opus_info(&self) -> &OpusFileInfo {
         &self.info
+    }
+
+    /// The rate frames decode at, in Hz.
+    pub const fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     /// The frame the next read starts at.
@@ -128,8 +151,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error if the buffer is not 48 kHz or does not have the stream's channel count
-    /// (the buffer and position are then unchanged), or if decoding fails.
+    /// Returns an error if the buffer's rate is not [`sample_rate`](Self::sample_rate) or it does
+    /// not have the stream's channel count (the buffer and position are then unchanged), or if
+    /// decoding fails.
     pub fn read_frames_into<T>(
         &mut self,
         buffer: &mut AudioSamples<'_, T>,
@@ -139,7 +163,7 @@ where
         T: StandardSample + 'static,
     {
         let channels = usize::from(self.channels);
-        crate::traits::check_read_buffer(buffer, channels, OPUS_SAMPLE_RATE)?;
+        crate::traits::check_read_buffer(buffer, channels, self.sample_rate)?;
         let frames = frame_count.get().min(self.remaining_frames());
         let Some(frames) = NonZeroUsize::new(frames) else {
             return Ok(0);
@@ -171,7 +195,7 @@ where
     }
 
     fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
-        Ok(base_info(self.channels, self.total_frames))
+        Ok(base_info(self.channels, self.total_frames, self.sample_rate))
     }
 
     fn specific_info(&self) -> impl AudioInfoMarker {
@@ -191,7 +215,7 @@ where
     }
 
     fn duration(&self) -> AudioIOResult<Duration> {
-        Ok(frames_duration(self.total_frames))
+        Ok(frames_duration(self.total_frames, self.sample_rate))
     }
 
     fn samples_per_channel(&self) -> AudioIOResult<usize> {
@@ -224,7 +248,7 @@ where
     }
 
     fn sample_rate(&self) -> u32 {
-        OPUS_SAMPLE_RATE
+        self.sample_rate
     }
 
     /// Bytes of one decoded frame: four for each channel, as samples decode to `f32`.

@@ -11,7 +11,7 @@
 //! | WAV | RIFF, RF64 and BW64; 8- to 32-bit PCM, 32- and 64-bit float, A-law, μ-law, IMA and Microsoft ADPCM | RIFF up to 4 GiB; PCM and float in the sample type of the audio |
 //! | FLAC | 1 to 32 bits per sample, up to 8 channels | 16-bit for `i16` audio and 24-bit otherwise; compression levels 0 to 8 |
 //! | AIFF, AIFF-C | Big- and little-endian PCM, 32- and 64-bit float | PCM and float |
-//! | Ogg Opus (`opus` feature) | Any channel layout, decoded at 48 kHz | Mono or stereo at 8, 12, 16, 24 or 48 kHz |
+//! | Ogg Opus (`opus` feature) | Any channel layout, decoded at the rate it was written at | Mono or stereo at 8, 12, 16, 24 or 48 kHz |
 //!
 //! Reading finds the format from the file's first bytes and falls back to the
 //! extension; writing chooses it from the extension. Conversion between the
@@ -485,8 +485,8 @@ pub fn info<P: AsRef<Path>>(fp: P) -> AudioIOResult<BaseAudioInfo> {
 /// The format is found from the file's first bytes, falling back to the extension.
 /// WAV, FLAC, AIFF and Ogg Opus are supported, each with its feature enabled. Samples stored in
 /// another format are converted with the scaling rules of
-/// [`audio_samples::conversions`], so full scale stays full scale. Opus files always read as
-/// 48 kHz audio, the rate Opus decodes at.
+/// [`audio_samples::conversions`], so full scale stays full scale. Opus files read at the rate
+/// they were written at, as the `opus` module explains.
 ///
 /// ```no_run
 /// use audio_samples::AudioSamples;
@@ -744,7 +744,8 @@ where
 /// Open an Ogg Opus file for streaming reads, with seeking.
 ///
 /// Reads the headers and the last page, which gives the length, and decodes frames on demand.
-/// Frames come out at 48 kHz, the rate Opus decodes at; see [`opus`] for more.
+/// Frames come out at the rate the audio was written at; see [`opus`] for more, and
+/// [`open_streamed_opus_with_options`] to pick the rate.
 ///
 /// # Errors
 ///
@@ -757,7 +758,9 @@ where
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
 /// let mut stream = open_streamed_opus("speech.opus")?;
-/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(960), sample_rate!(48_000));
+/// // The buffer's rate must match the stream's.
+/// let rate = std::num::NonZeroU32::new(stream.sample_rate()).unwrap_or(sample_rate!(48_000));
+/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(960), rate);
 /// while stream.read_frames_into(&mut buffer, nzu!(960))? > 0 {
 ///     // Process buffer...
 /// }
@@ -780,6 +783,43 @@ where
     }
 }
 
+/// As [`open_streamed_opus`], decoding at the rate `options` picks.
+///
+/// # Errors
+///
+/// As [`open_streamed_opus`], and an error if `options` names a rate Opus cannot decode to.
+///
+/// # Example
+///
+/// ```no_run
+/// use audio_samples_io::{open_streamed_opus_with_options, opus::OpusReadOptions};
+///
+/// // 48 kHz frames, whatever rate the file was written at.
+/// let options = OpusReadOptions { sample_rate: Some(48_000) };
+/// let stream = open_streamed_opus_with_options("speech.opus", options)?;
+/// assert_eq!(stream.sample_rate(), 48_000);
+/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// ```
+#[cfg(feature = "opus")]
+pub fn open_streamed_opus_with_options<P>(
+    fp: P,
+    options: opus::OpusReadOptions,
+) -> AudioIOResult<opus::StreamedOpusFile<BufReader<File>>>
+where
+    P: AsRef<Path>,
+{
+    let path = fp.as_ref();
+    match FileType::detect(path) {
+        FileType::Opus => {
+            let reader = BufReader::new(File::open(path)?);
+            opus::StreamedOpusFile::with_options(reader, path.to_path_buf(), options)
+        },
+        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+            "Unsupported file format for Opus streaming: {other:?}"
+        ))),
+    }
+}
+
 /// Open any `Read + Seek` source, such as an in-memory cursor, for streaming Ogg Opus reads.
 /// See [`open_streamed_opus`].
 ///
@@ -792,6 +832,23 @@ where
     R: ReadSeek,
 {
     opus::StreamedOpusFile::new(reader)
+}
+
+/// As [`open_streamed_opus_reader`], decoding at the rate `options` picks.
+///
+/// # Errors
+///
+/// As [`open_streamed_opus_reader`], and an error if `options` names a rate Opus cannot decode
+/// to.
+#[cfg(feature = "opus")]
+pub fn open_streamed_opus_reader_with_options<R>(
+    reader: R,
+    options: opus::OpusReadOptions,
+) -> AudioIOResult<opus::StreamedOpusFile<R>>
+where
+    R: ReadSeek,
+{
+    opus::StreamedOpusFile::with_options(reader, std::path::PathBuf::new(), options)
 }
 
 /// Open a WAV, FLAC, AIFF or Ogg Opus file for streaming reads. The format is found from the
@@ -1036,7 +1093,7 @@ where
 /// The format-agnostic, bring-your-own-writer counterpart of [`write_with`]: returns a
 /// [`StreamedAudioWriter`] that encodes as WAV, FLAC, AIFF or Ogg Opus according to `format`.
 /// The output sample type / bit depth is derived from `T`, except for Opus, which always
-/// encodes from `f32` and takes only 48 kHz audio.
+/// encodes from `f32` and takes audio at 8, 12, 16, 24 or 48 kHz.
 ///
 /// ```no_run
 /// use audio_samples_io::{create_streamed_with, types::FileType};

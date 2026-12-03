@@ -41,7 +41,7 @@ audio_samples
 
 Currently supports `.wav` (including RF64/BW64 64-bit variants for files over 4 GiB), `.flac`, and `.aiff`/AIFF-C files. With the `opus` feature it also reads and writes Ogg Opus (`.opus`) files, through the pure-Rust [`ruopus`](https://crates.io/crates/ruopus) codec. Read paths detect the container from the file's magic bytes, falling back to the extension.
 
-Writing Opus takes mono or stereo audio at 8, 12, 16, 24 or 48 kHz, coded at that rate with no resampling. Audio at any other rate, such as 44.1 kHz, is an error, not resampled: resample it first. Opus always decodes at 48 kHz, so an Opus file reads as 48 kHz audio whatever rate it was written from, and `info` reports 48 kHz; the original rate is in `OpusFileInfo::input_sample_rate`.
+Writing Opus takes mono or stereo audio at 8, 12, 16, 24 or 48 kHz, coded at that rate with no resampling. Audio at any other rate, such as 44.1 kHz, is an error, not resampled: resample it first. Reading gives back the rate the file was written at, with exactly the frames written: the file header records that rate, and `info`, whole-file reads and streamed reads all use it. When the header records a rate Opus cannot decode to, such as the 44.1 kHz that other encoders often write, the file reads at 48 kHz, the rate Opus defines. `opus::OpusReadOptions` picks the decode rate instead (8, 12, 16, 24 or 48 kHz), through `OpusFile::open_with_read_options`, `open_streamed_opus_with_options` and `open_streamed_opus_reader_with_options`. The header's rate stays available as `OpusFileInfo::input_sample_rate`.
 
 Planned:
 
