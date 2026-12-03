@@ -505,7 +505,14 @@ where
     let bytes_per_sample = sample_type.bytes_per_sample().get();
     let data_size = frames * channels as usize * bytes_per_sample;
     let ssnd_pad = data_size & 1;
-    write_aiff_header(&mut writer, channels, frames as u32, sample_rate, sample_type, data_size)?;
+    write_aiff_header(
+        &mut writer,
+        channels,
+        frames as u32,
+        sample_rate,
+        sample_type,
+        data_size,
+    )?;
 
     // Serialise big-endian frame by frame through a fixed buffer, so no copy of the signal is made.
     const TILE_BYTES: usize = 8 * 1024;

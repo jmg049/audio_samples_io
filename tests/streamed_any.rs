@@ -31,7 +31,11 @@ fn read_all<S: AudioStreamRead>(stream: &mut S, chunk: usize) -> Vec<i16> {
 fn every_format_reads_the_same_samples_as_a_whole_file_read() {
     let audio = stereo_i16(3001);
     let dir = tempfile::tempdir().expect("temp dir");
-    for (ext, file_type) in [("wav", FileType::WAV), ("flac", FileType::FLAC), ("aiff", FileType::AIFF)] {
+    for (ext, file_type) in [
+        ("wav", FileType::WAV),
+        ("flac", FileType::FLAC),
+        ("aiff", FileType::AIFF),
+    ] {
         let path = dir.path().join(format!("any.{ext}"));
         write(&path, &audio).expect("write");
         let expected = read::<_, i16>(&path).expect("read").to_interleaved_vec().into_vec();

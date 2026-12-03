@@ -32,8 +32,8 @@ where
     write_aiff(&mut whole, &audio).expect("whole write");
 
     let mut streamed = Vec::new();
-    let mut writer = create_streamed_aiff_writer::<_, T>(Cursor::new(&mut streamed), channels as u16, 48000)
-        .expect("create writer");
+    let mut writer =
+        create_streamed_aiff_writer::<_, T>(Cursor::new(&mut streamed), channels as u16, 48000).expect("create writer");
     let mut start = 0;
     while start < frames {
         let len = block.min(frames - start);
