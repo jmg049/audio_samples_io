@@ -386,3 +386,64 @@ fn streamed_adpcm_is_refused() {
     assert!(err.to_string().contains("ADPCM"), "{err}");
     assert!(StreamedWavFile::new_forward_only(bytes.as_slice()).is_err());
 }
+
+/// A LIST chunk written after the `data` chunk, longer than the data in the tests that use it.
+fn list_chunk() -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(b"LIST");
+    v.extend_from_slice(&1004u32.to_le_bytes());
+    v.extend_from_slice(b"INFO");
+    v.extend_from_slice(&[0x55; 1000]);
+    v
+}
+
+#[test]
+fn whole_file_reads_decode_companded_data_followed_by_a_chunk() {
+    let data: Vec<u8> = (0..=255u8).collect();
+    for (format, name) in [(0x0007u16, "d_mulaw"), (0x0006, "d_alaw")] {
+        for channels in [1u16, 2] {
+            let fmt = fmt_chunk(format, channels, 8_000, 8);
+            let bytes = assemble(&fmt, &data, None, None, &list_chunk());
+            let expected = read_i16(&bytes, name);
+            assert_eq!(expected.len(), data.len());
+
+            let path = temp_path(name);
+            std::fs::write(&path, &bytes).expect("write temp wav");
+            let info = audio_samples_io::info(&path).expect("info");
+            assert_eq!(info.total_samples, data.len(), "{name} channels {channels}");
+            let read = audio_samples_io::read::<_, i16>(&path).expect("read");
+            assert_eq!(
+                read.to_interleaved_vec().into_vec(),
+                expected,
+                "{name} channels {channels}"
+            );
+            let read = audio_samples_io::read::<_, f32>(&path).expect("read f32");
+            assert_eq!(read.total_samples().get(), data.len(), "{name} channels {channels} f32");
+            std::fs::remove_file(&path).ok();
+        }
+    }
+}
+
+#[test]
+fn whole_file_reads_decode_adpcm_data_followed_by_a_chunk() {
+    let mut fmt_data = vec![0u8; 20];
+    fmt_data[0..2].copy_from_slice(&0x0011u16.to_le_bytes());
+    fmt_data[2..4].copy_from_slice(&1u16.to_le_bytes());
+    fmt_data[4..8].copy_from_slice(&8000u32.to_le_bytes());
+    fmt_data[12..14].copy_from_slice(&8u16.to_le_bytes());
+    fmt_data[14..16].copy_from_slice(&4u16.to_le_bytes());
+    fmt_data[16..18].copy_from_slice(&2u16.to_le_bytes());
+    fmt_data[18..20].copy_from_slice(&9u16.to_le_bytes());
+    let fmt = fmt_chunk_raw(&fmt_data);
+    let data = [0x64u8, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00];
+    let bytes = assemble(&fmt, &data, None, None, &list_chunk());
+    let expected = vec![100i16, 107, 108, 109, 109, 109, 109, 109, 109];
+
+    let path = temp_path("d_adpcm");
+    std::fs::write(&path, &bytes).expect("write temp wav");
+    let info = audio_samples_io::info(&path).expect("info");
+    assert_eq!(info.total_samples, expected.len());
+    let read = audio_samples_io::read::<_, i16>(&path).expect("read");
+    assert_eq!(read.to_interleaved_vec().into_vec(), expected);
+    std::fs::remove_file(&path).ok();
+}

@@ -537,6 +537,25 @@ impl<'a> AudioFile for WavFile<'a> {
 /// syscall regardless of file size.
 #[inline]
 pub fn parse_wav_header_streaming<R: Read + Seek>(reader: &mut R) -> AudioIOResult<(BaseAudioInfo, u64)> {
+    parse_wav_header_encoded(reader).map(|(info, offset, _)| (info, offset))
+}
+
+/// How the samples of a WAV `data` chunk are stored on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WavEncoding {
+    /// Little-endian integer or float samples of the reported sample type, which can be copied.
+    Linear,
+    /// One A-law or mu-law byte for each sample.
+    Companded,
+    /// ADPCM blocks.
+    Adpcm,
+}
+
+/// [`parse_wav_header_streaming`], and how the samples are stored. The sample count is that of the
+/// decoded samples for companded and ADPCM data.
+pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
+    reader: &mut R,
+) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
     use crate::wav::chunks::RIFF_CHUNK;
 
     // ---- RIFF + WAVE header (12 bytes) ----
@@ -557,8 +576,8 @@ pub fn parse_wav_header_streaming<R: Read + Seek>(reader: &mut R) -> AudioIOResu
     }
 
     // ---- scan sub-chunks until we find fmt  and data ----
-    let mut fmt_buf = [0u8; 40]; // enough for base (16) or extensible (40) fmt chunk
-    let mut fmt_size: usize = 0;
+    // Base (16), extensible (40) or ADPCM (20, or 50 and more for MS ADPCM) fmt chunk.
+    let mut fmt_buf: Vec<u8> = Vec::new();
     let mut have_fmt = false;
     let mut data_byte_offset: Option<u64> = None;
     let mut data_byte_count: Option<usize> = None;
@@ -583,17 +602,27 @@ pub fn parse_wav_header_streaming<R: Read + Seek>(reader: &mut R) -> AudioIOResu
         let padded = size + (size & 1); // RIFF chunks are padded to even sizes
 
         if id == b"fmt " {
-            if !(16..=40).contains(&size) {
+            if size < 16 {
                 return Err(AudioIOError::corrupted_data_simple(
                     "Invalid fmt chunk size",
-                    format!("Expected 16 or 40, got {size}"),
+                    format!("Expected at least 16, got {size}"),
                 ));
             }
-            reader.read_exact(&mut fmt_buf[..size]).map_err(AudioIOError::from)?;
+            fmt_buf.clear();
+            // `take` grows the buffer only as bytes arrive, whatever size a damaged header claims.
+            let read = (&mut *reader)
+                .take(size as u64)
+                .read_to_end(&mut fmt_buf)
+                .map_err(AudioIOError::from)?;
+            if read < size {
+                return Err(AudioIOError::corrupted_data_simple(
+                    "Truncated fmt chunk",
+                    format!("Expected {size} bytes, found {read}"),
+                ));
+            }
             if size & 1 != 0 {
                 reader.read_exact(&mut [0u8; 1]).map_err(AudioIOError::from)?;
             }
-            fmt_size = size;
             have_fmt = true;
         } else if is_rf64 && id == b"ds64" {
             // Read just the fixed 28-byte prefix (we only need the data size here)
@@ -661,18 +690,26 @@ pub fn parse_wav_header_streaming<R: Read + Seek>(reader: &mut R) -> AudioIOResu
     })?;
 
     // ---- parse fmt bytes ----
-    let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_buf[..fmt_size]).map_err(AudioIOError::WavError)?;
+    let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_buf).map_err(AudioIOError::WavError)?;
     let sample_type: ValidatedSampleType = fmt_chunk.actual_sample_type().map_err(AudioIOError::WavError)?;
 
     let (_, channels, sample_rate, byte_rate, block_align, bits_per_sample) = fmt_chunk.fmt_chunk();
     let sample_rate = NonZeroU32::new(sample_rate)
         .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "Sample rate cannot be zero"))?;
 
-    let bytes_per_sample = fmt_chunk.bytes_per_sample();
-    let total_samples = if bytes_per_sample > 0 {
-        data_byte_count / bytes_per_sample as usize
+    let encoding = if fmt_chunk.format_code().is_adpcm() {
+        WavEncoding::Adpcm
+    } else if fmt_chunk.companding().is_some() {
+        WavEncoding::Companded
     } else {
-        0
+        WavEncoding::Linear
+    };
+    let bytes_per_sample = fmt_chunk.bytes_per_sample();
+    let total_samples = match encoding {
+        WavEncoding::Adpcm => crate::wav::adpcm::decoded_sample_count(&fmt_chunk, data_byte_count),
+        WavEncoding::Companded => data_byte_count,
+        WavEncoding::Linear if bytes_per_sample > 0 => data_byte_count / bytes_per_sample as usize,
+        WavEncoding::Linear => 0,
     };
     let total_frames = if channels > 0 {
         total_samples / channels as usize
@@ -694,7 +731,7 @@ pub fn parse_wav_header_streaming<R: Read + Seek>(reader: &mut R) -> AudioIOResu
         sample_type.into(),
     );
 
-    Ok((info, data_byte_offset))
+    Ok((info, data_byte_offset, encoding))
 }
 
 impl<'a> AudioFileRead<'a> for WavFile<'a> {
@@ -1175,17 +1212,17 @@ impl Seek for HeaderReader<'_> {
 /// every seek past a chunk, and each of those reads moves the kernel's readahead window, which
 /// makes cold reads slower.
 #[cfg(any(unix, windows))]
-pub(crate) fn open_wav_data(path: &Path) -> AudioIOResult<(BaseAudioInfo, u64, File)> {
+pub(crate) fn open_wav_data(path: &Path) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding, File)> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
-    let (info, offset) = wav_header_of(&file, len)?;
-    Ok((info, offset, file))
+    let (info, offset, encoding) = wav_header_of(&file, len)?;
+    Ok((info, offset, encoding, file))
 }
 
 /// The header of an open WAV file of `len` bytes and where its samples start, from one read of its
 /// first 4 KiB; see [`open_wav_data`].
 #[cfg(any(unix, windows))]
-pub(crate) fn wav_header_of(file: &File, len: u64) -> AudioIOResult<(BaseAudioInfo, u64)> {
+pub(crate) fn wav_header_of(file: &File, len: u64) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
     let mut prefix = [0u8; HEADER_READ_BYTES];
     let filled = crate::fastio::read_full(&mut crate::fastio::FileAt { file, offset: 0 }, &mut prefix)?;
     wav_header_from(&prefix[..filled], file, len)
@@ -1194,36 +1231,44 @@ pub(crate) fn wav_header_of(file: &File, len: u64) -> AudioIOResult<(BaseAudioIn
 /// The header of a WAV file of `len` bytes from `prefix`, its first bytes, and where its samples
 /// start. A header longer than the prefix is read on from `file`.
 #[cfg(any(unix, windows))]
-pub(crate) fn wav_header_from(prefix: &[u8], file: &File, len: u64) -> AudioIOResult<(BaseAudioInfo, u64)> {
+pub(crate) fn wav_header_from(
+    prefix: &[u8],
+    file: &File,
+    len: u64,
+) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
     let mut reader = HeaderReader {
         file,
         prefix,
         pos: 0,
         len,
     };
-    parse_wav_header_streaming(&mut reader)
+    parse_wav_header_encoded(&mut reader)
 }
 
 /// Open a WAV file for a whole-file read: its header, where its samples start, and the open file.
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn open_wav_data(path: &Path) -> AudioIOResult<(BaseAudioInfo, u64, File)> {
+pub(crate) fn open_wav_data(path: &Path) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding, File)> {
     let mut reader = BufReader::with_capacity(4096, File::open(path)?);
-    let (info, offset) = parse_wav_header_streaming(&mut reader)?;
-    Ok((info, offset, reader.into_inner()))
+    let (info, offset, encoding) = parse_wav_header_encoded(&mut reader)?;
+    Ok((info, offset, encoding, reader.into_inner()))
 }
 
 /// The header of a WAV file from its first bytes and where its samples start.
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn wav_header_from(_prefix: &[u8], file: &File, len: u64) -> AudioIOResult<(BaseAudioInfo, u64)> {
+pub(crate) fn wav_header_from(
+    _prefix: &[u8],
+    file: &File,
+    len: u64,
+) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
     wav_header_of(file, len)
 }
 
 /// The header of an open WAV file and where its samples start.
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn wav_header_of(file: &File, _len: u64) -> AudioIOResult<(BaseAudioInfo, u64)> {
+pub(crate) fn wav_header_of(file: &File, _len: u64) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
     let mut reader = BufReader::with_capacity(4096, file);
     reader.seek(SeekFrom::Start(0))?;
-    parse_wav_header_streaming(&mut reader)
+    parse_wav_header_encoded(&mut reader)
 }
 
 /// Read a PCM or float WAV file into memory without mapping it, on several threads when large.
@@ -1234,7 +1279,10 @@ pub(crate) fn read_direct<T>(path: &Path) -> Option<AudioSamples<'static, T>>
 where
     T: StandardSample + 'static,
 {
-    let (info, offset, file) = open_wav_data(path).ok()?;
+    let (info, offset, encoding, file) = open_wav_data(path).ok()?;
+    if encoding != WavEncoding::Linear {
+        return None;
+    }
     let channels = info.channels as usize;
     let total = info.total_samples;
     if channels == 0 || total == 0 || total % channels != 0 {

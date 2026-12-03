@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 - After a failed read or seek, the streamed readers' position matches the next frame read. WAV and AIFF `read_frames_into` can be repeated without losing data.
 - AIFF: `StreamedAiffFile::new_forward_only` could read the unused bytes before the samples as audio when the `SSND` offset is not zero.
 - WAV: the streamed reader read A-law and mu-law bytes as 16-bit PCM, so the samples were wrong and only half of them were read. It decodes them as a whole-file read does. IMA and Microsoft ADPCM files cannot be streamed: `StreamedWavFile` returns `UnsupportedFormat` for them instead of wrong samples.
+- WAV: `read`, `read_pyarray` and `read_pyarray_native` read A-law and mu-law samples as 16-bit PCM when the file has a chunk after its `data` chunk, so they returned wrong samples and read that chunk as audio. They now decode them. The NumPy fallback path also decodes A-law, mu-law and ADPCM data instead of copying the raw bytes.
+- WAV: `info` and `parse_wav_header_streaming` report the decoded sample count for ADPCM files (it was 0) and read the longer `fmt ` chunk of Microsoft ADPCM files, which they rejected.
 
 ### Changed
 - WAV: `StreamedWavFile::read_frames_into` decodes into the buffer's own memory when the buffer already holds as many frames as are read, and keeps its work buffer between calls, so repeated reads do not allocate. A read that changes the buffer's length, such as the last short one, still replaces the buffer's samples.

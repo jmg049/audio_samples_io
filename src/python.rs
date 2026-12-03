@@ -16,7 +16,8 @@ use pyo3::prelude::*;
 
 use crate::traits::{AudioFile, AudioFileMetadata};
 use crate::types::{OpenOptions, ValidatedSampleType};
-use crate::wav::{WavFile, wav_file::parse_wav_header_streaming};
+use crate::wav::WavFile;
+use crate::wav::wav_file::{WavEncoding, parse_wav_header_encoded};
 use crate::{AudioIOError, AudioIOResult, BaseAudioInfo, FileType};
 
 /// Arrays of at least this many bytes start at the page offset of the file they are read from.
@@ -112,7 +113,11 @@ fn read_first<'py>(py: Python<'py>, path: &Path) -> Option<PyResult<(std::fs::Fi
     }
     // SAFETY: the read above filled these bytes.
     let prefix = unsafe { std::slice::from_raw_parts(start as *const u8, first) };
-    let (info, offset) = crate::wav::wav_file::wav_header_from(prefix, &file, len).ok()?;
+    let (info, offset, encoding) = crate::wav::wav_file::wav_header_from(prefix, &file, len).ok()?;
+    // Companded and ADPCM samples are decoded by the general path.
+    if encoding != WavEncoding::Linear {
+        return None;
+    }
     Some(Ok((
         file,
         FirstRead {
@@ -457,6 +462,13 @@ where
             // Mmap path: general fallback (type conversion, I24, big-endian, etc.)
             let wav_file = WavFile::open_with_options(path, OpenOptions::default())?;
             let info = wav_file.base_info()?;
+            let fmt_chunk = wav_file.fmt_chunk();
+            if fmt_chunk.format_code().is_adpcm() || fmt_chunk.companding().is_some() {
+                // Companded and ADPCM data are decoded to 16-bit linear PCM, then converted.
+                use crate::traits::AudioFileRead;
+                let interleaved_vec = wav_file.read::<T>()?.to_interleaved_vec();
+                return Ok((interleaved_vec, info));
+            }
             let data_chunk = wav_file.data();
             let sample_type = wav_file.sample_type();
 
@@ -533,7 +545,12 @@ where
     let file = std::fs::File::open(path).map_err(AudioIOError::from)?;
     let mut reader = BufReader::with_capacity(65536, file);
 
-    let (info, data_byte_offset) = parse_wav_header_streaming(&mut reader)?;
+    let (info, _, encoding) = parse_wav_header_encoded(&mut reader)?;
+    if encoding != WavEncoding::Linear {
+        return Err(AudioIOError::unsupported_format(
+            "Companded or ADPCM data — use the general path to decode it",
+        ));
+    }
 
     // Verify T matches the file's native sample type — otherwise fall back to mmap path.
     let native_matches = match info.sample_type {
@@ -558,9 +575,8 @@ where
 
     let bytes = unsafe { std::slice::from_raw_parts_mut(vec.as_mut_ptr().cast::<u8>(), byte_count) };
 
-    // No explicit seek needed: parse_wav_header_streaming leaves the BufReader positioned at
-    // the first byte of the data payload.
-    let _ = data_byte_offset; // used only for the type-conversion fallback check above
+    // No explicit seek needed: parsing the header leaves the BufReader positioned at the first
+    // byte of the data payload.
     reader.read_exact(bytes).map_err(AudioIOError::from)?;
     // Safety: T: Copy; read_exact has written every byte of the first total_samples elements.
     unsafe { vec.set_len(total_samples) };
@@ -692,6 +708,103 @@ mod tests {
             assert_eq!(nd[[0, 1]], 20);
             assert_eq!(nd[[0, 2]], 30);
             assert_eq!(nd[[0, 3]], 40);
+        });
+    }
+
+    /// A mono or stereo 8 kHz WAV file of one byte for each sample in `format` (A-law or mu-law),
+    /// with a LIST chunk after its data that is longer than the data.
+    fn companded_wav(format: u16, channels: u16, data: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(b"WAVEfmt ");
+        body.extend_from_slice(&16u32.to_le_bytes());
+        body.extend_from_slice(&format.to_le_bytes());
+        body.extend_from_slice(&channels.to_le_bytes());
+        body.extend_from_slice(&8_000u32.to_le_bytes());
+        body.extend_from_slice(&(8_000u32 * u32::from(channels)).to_le_bytes());
+        body.extend_from_slice(&channels.to_le_bytes());
+        body.extend_from_slice(&8u16.to_le_bytes());
+        body.extend_from_slice(b"data");
+        body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"LIST");
+        body.extend_from_slice(&1004u32.to_le_bytes());
+        body.extend_from_slice(b"INFO");
+        body.extend_from_slice(&[0x55; 1000]);
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// Each companded file, written to a temporary path, with the samples a whole-file read gives.
+    fn companded_cases() -> Vec<(std::path::PathBuf, u16, Vec<i16>)> {
+        let data: Vec<u8> = (0..=255u8).collect();
+        let mut cases = Vec::new();
+        for (format, name) in [(0x0007u16, "mulaw"), (0x0006, "alaw")] {
+            for channels in [1u16, 2] {
+                let path = std::env::temp_dir().join(format!(
+                    "asio_py_{name}_{channels}_{}_{:?}.wav",
+                    std::process::id(),
+                    std::thread::current().id()
+                ));
+                std::fs::write(&path, companded_wav(format, channels, &data)).expect("write the test file");
+                let wav = WavFile::open_with_options(&path, OpenOptions::default()).expect("open the test file");
+                let expected = crate::traits::AudioFileRead::read::<i16>(&wav)
+                    .expect("read the test file")
+                    .to_interleaved_vec()
+                    .into_vec();
+                cases.push((path, channels, expected));
+            }
+        }
+        cases
+    }
+
+    #[test]
+    #[cfg(feature = "numpy")]
+    fn interleaved_reads_decode_companded_data() {
+        for (path, channels, expected) in companded_cases() {
+            let (samples, info) = read_interleaved_with_info::<_, i16>(&path).expect("read");
+            assert_eq!(samples.into_vec(), expected, "{} channels", channels);
+            assert_eq!(info.total_samples, expected.len());
+            let (samples, _) = read_interleaved_with_info::<_, f32>(&path).expect("read f32");
+            assert_eq!(samples.len().get(), expected.len());
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "numpy", target_endian = "little"))]
+    fn array_reads_decode_companded_data() {
+        Python::initialize();
+        Python::attach(|py| {
+            if py.import("numpy").is_err() {
+                eprintln!("skipped: the embedded interpreter has no numpy");
+                return;
+            }
+            for (path, channels, expected) in companded_cases() {
+                let frames = expected.len() / channels as usize;
+                let (array, _) = read_pyarray::<_, i16>(py, &path).expect("read_pyarray");
+                let ro: PyReadonlyArray2<i16> = array.bind(py).readonly();
+                let nd = ro.as_array();
+                assert_eq!(nd.shape(), &[channels as usize, frames]);
+                for f in 0..frames {
+                    for c in 0..channels as usize {
+                        assert_eq!(nd[[c, f]], expected[f * channels as usize + c], "{channels} channels");
+                    }
+                }
+                match read_pyarray_native(py, &path) {
+                    None => {},
+                    Some(Ok(NativeAudioArray::I16(array, _))) => {
+                        let ro: PyReadonlyArray2<i16> = array.bind(py).readonly();
+                        let nd = ro.as_array();
+                        assert_eq!(nd.shape(), &[channels as usize, frames]);
+                        assert_eq!(nd[[0, 0]], expected[0]);
+                    },
+                    Some(Ok(_)) => panic!("companded data read as a type other than i16"),
+                    Some(Err(e)) => panic!("read_pyarray_native: {e}"),
+                }
+                std::fs::remove_file(&path).ok();
+            }
         });
     }
 
