@@ -1620,7 +1620,7 @@ mod wav_tests {
         let frequency = 440.0;
         let duration = Duration::from_secs_f64(1.0); // 1 second
         let amplitude = 0.5;
-        let sine_samples = sine_wave::<f32>(frequency, duration, sample_rate, amplitude);
+        let sine_samples = sine_wave::<f32>(frequency, duration, sample_rate, amplitude).unwrap();
         let sine_i16 = sine_samples.to_format::<i16>();
 
         // Write to file
@@ -1663,7 +1663,7 @@ mod wav_tests {
         let frequency = 1000.0;
         let duration = Duration::from_secs_f64(0.5); // 0.5 seconds
         let amplitude = 0.8;
-        let sine_samples = sine_wave::<f32>(frequency, duration, sample_rate, amplitude);
+        let sine_samples = sine_wave::<f32>(frequency, duration, sample_rate, amplitude).unwrap();
 
         // Write to file
         let output_path = std::env::temp_dir().join("test_write_f32.wav");
@@ -1702,7 +1702,7 @@ mod wav_tests {
 
         let sample_rate = sample_rate!(48_000);
         let duration = Duration::from_millis(20);
-        let audio = sine_wave::<I24>(440.0, duration, sample_rate, 0.5);
+        let audio = sine_wave::<I24>(440.0, duration, sample_rate, 0.5).unwrap();
 
         let output_path = std::env::temp_dir().join(format!("test_read_i24_roundtrip_{}.wav", std::process::id()));
         write_wav(
@@ -1740,8 +1740,8 @@ mod wav_tests {
         // Generate stereo sine waves (left: 440Hz, right: 880Hz)
         let sample_rate = sample_rate!(44100);
         let duration = Duration::from_secs_f64(0.25);
-        let left = sine_wave::<f32>(440.0, duration, sample_rate, 0.6);
-        let right = sine_wave::<f32>(880.0, duration, sample_rate, 0.4);
+        let left = sine_wave::<f32>(440.0, duration, sample_rate, 0.6).unwrap();
+        let right = sine_wave::<f32>(880.0, duration, sample_rate, 0.4).unwrap();
 
         // Combine into stereo
         let stereo = audio_samples::AudioEditing::stack(NonEmptySlice::new(&[left, right]).expect("two channels"))
@@ -1781,7 +1781,7 @@ mod wav_tests {
 
         // Generate f32 sine wave
         let sample_rate = sample_rate!(44100);
-        let sine_f32 = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sample_rate, 0.7);
+        let sine_f32 = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sample_rate, 0.7).unwrap();
 
         // Write as i16 (should convert)
         let output_path = std::env::temp_dir().join("test_conversion.wav");
@@ -1815,7 +1815,7 @@ mod wav_tests {
 
         // Create a test WAV file first
         let sample_rate = sample_rate!(22050);
-        let sine_samples = sine_wave::<i16>(330.0, Duration::from_secs_f64(0.2), sample_rate, 0.5);
+        let sine_samples = sine_wave::<i16>(330.0, Duration::from_secs_f64(0.2), sample_rate, 0.5).unwrap();
         let input_path = std::env::temp_dir().join("test_input.wav");
         write_wav(
             std::fs::File::create(&input_path).expect("Failed to create input file"),
@@ -1858,7 +1858,7 @@ mod wav_tests {
         // Test multiple sample types with comprehensive validation
         let sample_rate = sample_rate!(44100);
         let duration = Duration::from_secs_f64(0.5);
-        let base_sine = sine_wave::<f32>(440.0, duration, sample_rate, 0.5);
+        let base_sine = sine_wave::<f32>(440.0, duration, sample_rate, 0.5).unwrap();
 
         // Test cases: (type_name, bits_per_sample, format_code)
         let test_cases = [

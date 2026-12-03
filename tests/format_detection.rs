@@ -15,7 +15,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 #[test]
 fn read_dispatches_on_contents_not_extension() {
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
 
     // WAV bytes behind a .flac extension.
     let wav_path = tmp("aio_sniff_real_wav.wav");
@@ -38,7 +38,7 @@ fn read_dispatches_on_contents_not_extension() {
 #[test]
 fn read_works_without_any_extension() {
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
 
     let flac_path = tmp("aio_sniff_noext_src.flac");
     let bare_path = tmp("aio_sniff_noext");

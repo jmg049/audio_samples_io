@@ -22,7 +22,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 #[test]
 fn stream_write_single_chunk_roundtrips() {
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.1), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.1), sr, 0.5).expect("generate signal");
     let expected = audio.samples_per_channel().get();
 
     let path = tmp("aio_flac_stream_single.flac");
@@ -50,9 +50,9 @@ fn stream_write_multi_chunk_accumulates() {
     let sr = sample_rate!(44100);
     // Default level uses a 1152-sample block, so these chunks exercise several full
     // blocks (4000) and a final partial block (4000 + 4000 + 2000 = 10000 samples).
-    let chunk_a = sine_wave::<i16>(330.0, Duration::from_secs_f64(4000.0 / 44100.0), sr, 0.4);
-    let chunk_b = sine_wave::<i16>(440.0, Duration::from_secs_f64(4000.0 / 44100.0), sr, 0.4);
-    let chunk_c = sine_wave::<i16>(550.0, Duration::from_secs_f64(2000.0 / 44100.0), sr, 0.4);
+    let chunk_a = sine_wave::<i16>(330.0, Duration::from_secs_f64(4000.0 / 44100.0), sr, 0.4).expect("generate signal");
+    let chunk_b = sine_wave::<i16>(440.0, Duration::from_secs_f64(4000.0 / 44100.0), sr, 0.4).expect("generate signal");
+    let chunk_c = sine_wave::<i16>(550.0, Duration::from_secs_f64(2000.0 / 44100.0), sr, 0.4).expect("generate signal");
     let expected =
         chunk_a.samples_per_channel().get() + chunk_b.samples_per_channel().get() + chunk_c.samples_per_channel().get();
 
@@ -104,7 +104,7 @@ fn stream_write_stereo_roundtrips() {
 #[test]
 fn stream_write_f32_24bit_roundtrips() {
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.05), sr, 0.5);
+    let audio = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
     let expected = audio.samples_per_channel().get();
 
     let path = tmp("aio_flac_stream_f32.flac");
@@ -125,7 +125,7 @@ fn stream_write_f32_24bit_roundtrips() {
 #[test]
 fn stream_write_in_memory_cursor() {
     let sr = sample_rate!(22050);
-    let audio = sine_wave::<i16>(880.0, Duration::from_secs_f64(0.05), sr, 0.6);
+    let audio = sine_wave::<i16>(880.0, Duration::from_secs_f64(0.05), sr, 0.6).expect("generate signal");
     let expected = audio.samples_per_channel().get();
 
     let mut buffer = Vec::new();
@@ -150,7 +150,7 @@ fn stream_write_in_memory_cursor() {
 #[test]
 fn stream_write_channel_mismatch_errors() {
     let sr = sample_rate!(44100);
-    let mono = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.02), sr, 0.5);
+    let mono = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.02), sr, 0.5).expect("generate signal");
 
     let path = tmp("aio_flac_stream_mismatch.flac");
     let mut writer = create_streamed_flac::<_, i16>(&path, 2, 44100).expect("create stereo writer");
@@ -169,7 +169,7 @@ fn stream_write_channel_mismatch_errors() {
 #[test]
 fn stream_write_finalize_idempotent() {
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.02), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.02), sr, 0.5).expect("generate signal");
 
     let path = tmp("aio_flac_stream_idem.flac");
     let mut writer = create_streamed_flac::<_, i16>(&path, 1, 44100).expect("create writer");
@@ -189,7 +189,7 @@ fn unified_create_streamed_dispatches_by_extension() {
     use audio_samples_io::create_streamed;
 
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
     let expected = audio.samples_per_channel().get();
 
     for ext in ["wav", "flac"] {
@@ -217,7 +217,7 @@ fn unified_create_streamed_with_explicit_format() {
     use audio_samples_io::types::FileType;
 
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.03), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.03), sr, 0.5).expect("generate signal");
     let expected = audio.samples_per_channel().get();
 
     for (format, ext, magic) in [

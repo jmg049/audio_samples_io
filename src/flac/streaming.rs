@@ -976,7 +976,9 @@ mod tests {
         use crate::traits::{AudioFile, AudioFileRead};
 
         let sr = sample_rate!(44100);
-        let sine = sine_wave::<f32>(440.0, Duration::from_millis(200), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, Duration::from_millis(200), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         // Write a test FLAC to a temp file
         let path = std::env::temp_dir().join("streamed_flac_cmp.flac");

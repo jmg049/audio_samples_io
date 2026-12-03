@@ -17,7 +17,8 @@ fn tmp(name: &str) -> std::path::PathBuf {
 #[test]
 fn streamed_aiff_matches_full_decode() {
     let sr = sample_rate!(44100);
-    let audio: AudioSamples<'static, f32> = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.25), sr, 0.5);
+    let audio: AudioSamples<'static, f32> =
+        sine_wave::<f32>(440.0, Duration::from_secs_f64(0.25), sr, 0.5).expect("generate signal");
     let path = tmp("aio_aiff_stream_full.aiff");
     write(&path, &audio).expect("write aiff");
 
@@ -143,7 +144,8 @@ fn streamed_aiff_stereo_channel_order() {
 #[test]
 fn streamed_aiff_reads_from_in_memory_cursor() {
     let sr = sample_rate!(22050);
-    let audio: AudioSamples<'static, i16> = sine_wave::<i16>(220.0, Duration::from_secs_f64(0.05), sr, 0.5);
+    let audio: AudioSamples<'static, i16> =
+        sine_wave::<i16>(220.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
 
     let mut bytes = Vec::new();
     audio_samples_io::aiff::write_aiff(&mut bytes, &audio).expect("write to memory");
@@ -179,7 +181,8 @@ fn streamed_aiff_works_over_read_only_source() {
     // SSND's 8-byte header into the sound data, exercising the `leftover`
     // carry-forward path (the whole point of this test).
     let sr = sample_rate!(44100);
-    let audio: AudioSamples<'static, f32> = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.25), sr, 0.5);
+    let audio: AudioSamples<'static, f32> =
+        sine_wave::<f32>(440.0, Duration::from_secs_f64(0.25), sr, 0.5).expect("generate signal");
 
     let mut bytes = Vec::new();
     audio_samples_io::aiff::write_aiff(&mut bytes, &audio).expect("write to memory");
@@ -206,7 +209,8 @@ fn streamed_aiff_works_over_read_only_source() {
 #[test]
 fn open_streamed_dyn_opens_aiff() {
     let sr = sample_rate!(44100);
-    let audio: AudioSamples<'static, f32> = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sr, 0.5);
+    let audio: AudioSamples<'static, f32> =
+        sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sr, 0.5).expect("generate signal");
     let path = tmp("aio_aiff_stream_dyn.aiff");
     write(&path, &audio).expect("write aiff");
 

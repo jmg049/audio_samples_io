@@ -1226,7 +1226,7 @@ mod tests {
 
     fn roundtrip_check_structure(level: CompressionLevel, tag: &str) {
         let sr = sample_rate!(44100);
-        let sine_f32 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5);
+        let sine_f32 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5).unwrap();
         let sine_i16 = sine_f32.to_format::<i16>();
 
         let out_path = std::env::temp_dir().join(format!("flac_rt_{tag}.flac"));
@@ -1264,7 +1264,9 @@ mod tests {
     #[test]
     fn test_roundtrip_i24() {
         let sr = sample_rate!(44100);
-        let sine_i24 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5).to_format::<I24>();
+        let sine_i24 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5)
+            .unwrap()
+            .to_format::<I24>();
 
         let out_path = std::env::temp_dir().join("flac_rt_i24.flac");
         {
@@ -1283,7 +1285,9 @@ mod tests {
     #[test]
     fn test_roundtrip_i32() {
         let sr = sample_rate!(44100);
-        let sine_i32 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5).to_format::<i32>();
+        let sine_i32 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5)
+            .unwrap()
+            .to_format::<i32>();
 
         let out_path = std::env::temp_dir().join("flac_rt_i32.flac");
         {
@@ -1302,7 +1306,7 @@ mod tests {
     #[test]
     fn test_roundtrip_f32() {
         let sr = sample_rate!(44100);
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5);
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5).unwrap();
 
         let out_path = std::env::temp_dir().join("flac_rt_f32.flac");
         {
@@ -1321,7 +1325,9 @@ mod tests {
     #[test]
     fn test_roundtrip_f64() {
         let sr = sample_rate!(44100);
-        let sine_f64 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5).to_format::<f64>();
+        let sine_f64 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5)
+            .unwrap()
+            .to_format::<f64>();
 
         let out_path = std::env::temp_dir().join("flac_rt_f64.flac");
         {
@@ -1341,7 +1347,9 @@ mod tests {
     #[test]
     fn test_roundtrip_i16_content_fidelity() {
         let sr = sample_rate!(44100);
-        let sine_i16 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5).to_format::<i16>();
+        let sine_i16 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         let out_path = std::env::temp_dir().join("flac_rt_i16_content.flac");
         {
@@ -1370,11 +1378,13 @@ mod tests {
     fn make_stereo_audio(sr: std::num::NonZeroU32) -> audio_samples::AudioSamples<'static, i16> {
         // Create stereo by combining two different sines as a 2-row Array2
         let left: Vec<i16> = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5)
+            .unwrap()
             .to_format::<i16>()
             .to_interleaved_vec()
             .into_iter()
             .collect();
         let right: Vec<i16> = sine_wave::<f32>(880.0, StdDuration::from_secs_f64(0.1), sr, 0.5)
+            .unwrap()
             .to_format::<i16>()
             .to_interleaved_vec()
             .into_iter()
@@ -1444,11 +1454,13 @@ mod tests {
 
         let duration = StdDuration::from_millis(250);
         let ch0: Vec<i16> = sine_wave::<f32>(110.0, duration, sr, 0.35)
+            .unwrap()
             .to_format::<i16>()
             .to_interleaved_vec()
             .into_iter()
             .collect();
         let ch1: Vec<i16> = cosine_wave::<f32>(165.0, duration, sr, 0.45)
+            .unwrap()
             .to_format::<i16>()
             .to_interleaved_vec()
             .into_iter()
@@ -1568,7 +1580,9 @@ mod tests {
 
     fn roundtrip_sample_rate(hz: u32) {
         let sr = std::num::NonZeroU32::new(hz).unwrap();
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         let tag = format!("sr_{hz}");
         let out_path = std::env::temp_dir().join(format!("flac_rt_{tag}.flac"));
@@ -1606,7 +1620,9 @@ mod tests {
     fn test_short_file_single_block() {
         // Just a handful of samples — less than one typical block
         let sr = sample_rate!(44100);
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_millis(10), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_millis(10), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         let out_path = std::env::temp_dir().join("flac_edge_short.flac");
         {
@@ -1623,7 +1639,9 @@ mod tests {
     fn test_long_file_five_seconds() {
         let sr = sample_rate!(44100);
         let expected_spc = 5 * 44100usize;
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs(5), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs(5), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         let out_path = std::env::temp_dir().join("flac_edge_long.flac");
         {
@@ -1695,7 +1713,9 @@ mod tests {
     #[test]
     fn test_compression_levels_produce_valid_files() {
         let sr = sample_rate!(44100);
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.25), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         for level in [
             CompressionLevel::FASTEST,
@@ -1737,7 +1757,9 @@ mod tests {
     fn test_best_compression_smaller_than_fastest() {
         let sr = sample_rate!(44100);
         // Use a longer, more compressible sine to get a meaningful size difference
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs(2), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs(2), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         let fast_path = std::env::temp_dir().join("flac_cmp_fastest.flac");
         let best_path = std::env::temp_dir().join("flac_cmp_best.flac");
@@ -1816,7 +1838,9 @@ mod tests {
     #[test]
     fn test_symphonia_decodes_mono_sine() {
         let sr = sample_rate!(44100);
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
         let expected_samples = sine.samples_per_channel().get();
 
         let out_path = std::env::temp_dir().join("flac_oracle_sym_mono.flac");
@@ -1892,7 +1916,9 @@ mod tests {
     fn test_lib_write_read_roundtrip() {
         // write_flac at FASTEST; crate::write() uses CompressionLevel::DEFAULT.
         let sr = sample_rate!(44100);
-        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5).to_format::<i16>();
+        let sine = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5)
+            .unwrap()
+            .to_format::<i16>();
 
         let out_path = std::env::temp_dir().join("flac_lib_rw.flac");
         {
@@ -1963,7 +1989,7 @@ mod tests {
     #[test]
     fn test_flac_roundtrip_i16_fastest() {
         let sr = sample_rate!(44100);
-        let sine_f32 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5);
+        let sine_f32 = sine_wave::<f32>(440.0, StdDuration::from_secs_f64(0.1), sr, 0.5).unwrap();
         let sine_i16 = sine_f32.to_format::<i16>();
 
         let out_path = std::env::temp_dir().join("audio_samples_io_flac_roundtrip.flac");

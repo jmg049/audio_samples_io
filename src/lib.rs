@@ -143,7 +143,7 @@
 //! use audio_samples_io::{FileType, open_streamed_reader, write_with};
 //!
 //! // One second of a 440 Hz tone, written as WAV into memory.
-//! let tone = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5);
+//! let tone = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5)?;
 //! let mut bytes = Vec::new();
 //! write_with(&mut bytes, &tone, FileType::WAV)?;
 //!
@@ -1521,7 +1521,7 @@ where
 ///
 /// use audio_samples::{sample_rate, sine_wave};
 ///
-/// let tone = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5);
+/// let tone = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5)?;
 /// audio_samples_io::write("tone.flac", &tone)?;
 /// # Ok::<(), audio_samples_io::AudioIOError>(())
 /// ```
@@ -1547,7 +1547,7 @@ where
 /// use audio_samples::{AudioSamples, sine_wave, sample_rate};
 /// use std::time::Duration;
 ///
-/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(60), sample_rate!(44100), 0.5);
+/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(60), sample_rate!(44100), 0.5)?;
 ///
 /// // Batch small writes on a destination where each write is expensive.
 /// write_with_options("long.wav", &audio, WriteOptions { write_buf_capacity: 1024 * 1024 })?;
@@ -1640,7 +1640,7 @@ where
 /// use audio_samples::{sine_wave, sample_rate};
 /// use std::time::Duration;
 ///
-/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(60), sample_rate!(44100), 0.5);
+/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(60), sample_rate!(44100), 0.5)?;
 /// write_as::<i16, _, _>("long.flac", &audio, WriteOptions::default())?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
@@ -1703,7 +1703,7 @@ where
 /// use audio_samples::{AudioSamples, sine_wave, sample_rate};
 /// use std::time::Duration;
 ///
-/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5);
+/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5)?;
 /// let mut meta = WavMetadata::default();
 /// meta.info = Some(InfoMetadata { title: Some("My Track".into()), ..Default::default() });
 /// write_with_metadata("tagged.wav", &audio, &meta)?;
@@ -1759,7 +1759,7 @@ where
 /// use std::io::Cursor;
 /// use std::time::Duration;
 ///
-/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5);
+/// let audio = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5)?;
 /// let mut buffer = Vec::new();
 /// let cursor = Cursor::new(&mut buffer);
 ///
@@ -1891,7 +1891,7 @@ mod lib_tests {
 
         // Generate test audio
         let sample_rate = sample_rate!(44100);
-        let sine_samples = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sample_rate, 0.5);
+        let sine_samples = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sample_rate, 0.5).unwrap();
 
         // Test writing WAV file
         let output_path = std::env::temp_dir().join("test_lib_write.wav");
@@ -1938,7 +1938,7 @@ mod lib_tests {
 
         // Generate test audio
         let sample_rate = sample_rate!(22050);
-        let sine_samples = sine_wave::<i16>(880.0, Duration::from_secs_f64(0.05), sample_rate, 0.8);
+        let sine_samples = sine_wave::<i16>(880.0, Duration::from_secs_f64(0.05), sample_rate, 0.8).unwrap();
 
         // Write to in-memory buffer
         let mut buffer = Vec::new();
@@ -1980,7 +1980,7 @@ mod lib_tests {
 
         // Generate test audio
         let sample_rate = sample_rate!(44100);
-        let sine_samples = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.01), sample_rate, 0.5);
+        let sine_samples = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.01), sample_rate, 0.5).unwrap();
 
         // Test with explicit WAV format
         let mut wav_buffer = Vec::new();
@@ -2012,7 +2012,7 @@ mod lib_tests {
         use audio_samples::{AudioTypeConversion, sine_wave};
 
         let sample_rate = sample_rate!(48000);
-        let sine_base = sine_wave::<f32>(1000.0, Duration::from_secs_f64(0.02), sample_rate, 0.3);
+        let sine_base = sine_wave::<f32>(1000.0, Duration::from_secs_f64(0.02), sample_rate, 0.3).unwrap();
 
         // Test different sample types
         let test_cases = vec![
@@ -2084,7 +2084,7 @@ mod lib_tests {
         use audio_samples::sine_wave;
 
         let sample_rate = sample_rate!(44100);
-        let sine_samples = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.01), sample_rate, 0.1);
+        let sine_samples = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.01), sample_rate, 0.1).unwrap();
 
         // Try to write to unsupported format
         let result = write(std::env::temp_dir().join("test.mp3"), &sine_samples);

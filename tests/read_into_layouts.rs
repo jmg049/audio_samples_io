@@ -26,7 +26,8 @@ fn mono_file(dir: &Path, name: &str) -> (PathBuf, Vec<f32>) {
         Duration::from_secs_f64(FRAMES as f64 / f64::from(RATE)),
         sample_rate!(22050),
         0.5,
-    );
+    )
+    .expect("generate signal");
     let path = dir.join(name);
     audio_samples_io::write(&path, &tone).expect("write");
     let whole: AudioSamples<'static, f32> = audio_samples_io::read(&path).expect("read");

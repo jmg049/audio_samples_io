@@ -18,7 +18,8 @@ where
     T: StandardSample + std::fmt::Debug + PartialEq + 'static,
 {
     let sr = sample_rate!(44100);
-    let audio: AudioSamples<'static, T> = sine_wave::<T>(440.0, Duration::from_secs_f64(0.05), sr, 0.5);
+    let audio: AudioSamples<'static, T> =
+        sine_wave::<T>(440.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
 
     let path = tmp(name);
     write(&path, &audio).expect("write aiff");
@@ -47,7 +48,7 @@ fn aiff_round_trips_every_sample_type() {
 #[test]
 fn aiff_reports_metadata() {
     let sr = sample_rate!(48000);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.1), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.1), sr, 0.5).expect("generate signal");
     let path = tmp("aio_aiff_info.aiff");
     write(&path, &audio).expect("write");
 
@@ -70,7 +71,7 @@ fn aiff_reports_metadata() {
 #[test]
 fn aiff_cross_type_read_converts() {
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5);
+    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
     let path = tmp("aio_aiff_cross.aiff");
     write(&path, &audio).expect("write");
 
@@ -164,7 +165,7 @@ fn aifc_sowt_little_endian_reads_correctly() {
 #[test]
 fn aiff_float_write_produces_aifc() {
     let sr = sample_rate!(44100);
-    let audio = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.02), sr, 0.5);
+    let audio = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.02), sr, 0.5).expect("generate signal");
     let path = tmp("aio_aiff_fl32.aiff");
     write(&path, &audio).expect("write");
 
