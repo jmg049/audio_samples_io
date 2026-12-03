@@ -712,7 +712,7 @@ pub(crate) fn finish_overwrite(file: &mut File) -> io::Result<()> {
 /// Open `path` for a streamed write, whose length is unknown until it ends. The existing contents
 /// shrink to one byte instead of none: see [`open_for_overwrite`] for what zero costs, and every
 /// streamed format writes its header over that byte at once.
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub(crate) fn open_for_streaming(path: &Path) -> io::Result<File> {
     let file = open_for_overwrite(path)?;
     let metadata = file.metadata()?;

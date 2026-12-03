@@ -6,7 +6,7 @@
 //! can both seek and decode samples with
 //! [`read_frames_into`](AudioStreamRead::read_frames_into).
 //!
-//! [`StreamedAudioWriter`] writes a file frame block by frame block, in WAV or FLAC, so
+//! [`StreamedAudioWriter`] writes a file frame block by frame block, in WAV, FLAC or AIFF, so
 //! code that streams audio out does not depend on the format. [`create_streamed`]
 //! chooses the format from the file extension and
 //! [`create_streamed_with`](crate::create_streamed_with) takes it explicitly. Each call to
@@ -23,7 +23,7 @@ use std::{num::NonZeroUsize, path::Path, time::Duration};
 
 use audio_samples::{AudioSamples, ConvertFrom, ConvertTo, traits::StandardSample};
 
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 use crate::{
     WriteSeek,
     traits::{AudioStreamWrite, AudioStreamWriter},
@@ -206,21 +206,21 @@ where
 /// Returned by [`create_streamed`](crate::create_streamed) and
 /// [`create_streamed_with`](crate::create_streamed_with). It implements
 /// [`AudioStreamWriter`] and [`AudioStreamWrite`], forwarding every call to the wrapped
-/// WAV or FLAC writer, so you can write format-independent code:
+/// WAV, FLAC or AIFF writer, so you can write format-independent code:
 ///
 /// ```no_run
 /// use audio_samples_io::create_streamed;
 /// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
-/// // Same code path whether the extension is .wav or .flac.
+/// // Same code path whether the extension is .wav, .flac or .aiff.
 /// let mut writer = create_streamed::<_, i16>("out.flac", 2, 44100)?;
 /// let chunk = AudioSamples::<i16>::zeros_multi(channels!(2), nzu!(4096), sample_rate!(44100));
 /// writer.write_frames(&chunk)?;
 /// writer.finalize()?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 #[derive(Debug)]
 pub enum StreamedAudioWriter<W>
 where
@@ -232,9 +232,12 @@ where
     /// A streaming FLAC writer.
     #[cfg(feature = "flac")]
     Flac(crate::flac::StreamedFlacWriter<W>),
+    /// A streaming AIFF writer.
+    #[cfg(feature = "aiff")]
+    Aiff(crate::aiff::StreamedAiffWriter<W>),
 }
 
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 impl<W> AudioStreamWriter for StreamedAudioWriter<W>
 where
     W: WriteSeek,
@@ -245,6 +248,8 @@ where
             Self::Wav(w) => w.flush(),
             #[cfg(feature = "flac")]
             Self::Flac(w) => w.flush(),
+            #[cfg(feature = "aiff")]
+            Self::Aiff(w) => w.flush(),
         }
     }
 
@@ -254,6 +259,8 @@ where
             Self::Wav(w) => w.finalize(),
             #[cfg(feature = "flac")]
             Self::Flac(w) => w.finalize(),
+            #[cfg(feature = "aiff")]
+            Self::Aiff(w) => w.finalize(),
         }
     }
 
@@ -263,6 +270,8 @@ where
             Self::Wav(w) => w.is_finalized(),
             #[cfg(feature = "flac")]
             Self::Flac(w) => w.is_finalized(),
+            #[cfg(feature = "aiff")]
+            Self::Aiff(w) => w.is_finalized(),
         }
     }
 
@@ -272,6 +281,8 @@ where
             Self::Wav(w) => w.frames_written(),
             #[cfg(feature = "flac")]
             Self::Flac(w) => w.frames_written(),
+            #[cfg(feature = "aiff")]
+            Self::Aiff(w) => w.frames_written(),
         }
     }
 
@@ -281,6 +292,8 @@ where
             Self::Wav(w) => AudioStreamWriter::sample_rate(w),
             #[cfg(feature = "flac")]
             Self::Flac(w) => AudioStreamWriter::sample_rate(w),
+            #[cfg(feature = "aiff")]
+            Self::Aiff(w) => AudioStreamWriter::sample_rate(w),
         }
     }
 
@@ -290,11 +303,13 @@ where
             Self::Wav(w) => AudioStreamWriter::num_channels(w),
             #[cfg(feature = "flac")]
             Self::Flac(w) => AudioStreamWriter::num_channels(w),
+            #[cfg(feature = "aiff")]
+            Self::Aiff(w) => AudioStreamWriter::num_channels(w),
         }
     }
 }
 
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 impl<W> AudioStreamWrite for StreamedAudioWriter<W>
 where
     W: WriteSeek,
@@ -308,6 +323,8 @@ where
             Self::Wav(w) => w.write_frames(samples),
             #[cfg(feature = "flac")]
             Self::Flac(w) => w.write_frames(samples),
+            #[cfg(feature = "aiff")]
+            Self::Aiff(w) => w.write_frames(samples),
         }
     }
 }

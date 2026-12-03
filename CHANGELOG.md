@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - `open_streamed_any` opens a WAV, FLAC or AIFF file for streaming and returns a `StreamedAudioReader`. The reader implements `AudioStreamReader`, `AudioStreamRead` and `AudioFileMetadata`, so one code path can seek in and read samples from any of the three formats. `open_streamed_dyn` returns the same reader as a `Box<dyn AudioStreamReader>`, which can seek but cannot read samples.
+- AIFF: `StreamedAiffWriter` writes an AIFF file (AIFF-C for floats) a block of frames at a time and fills in the header on `finalize`. `create_streamed_aiff` and `create_streamed_aiff_writer` make one, and `create_streamed` and `create_streamed_with` write AIFF through the new `StreamedAudioWriter::Aiff` variant. Its output is byte for byte the same as `write_aiff`.
 
 ### Fixed
 - WAV: `WavFile::open` rejected files larger than 2 GiB.

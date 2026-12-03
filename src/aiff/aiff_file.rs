@@ -484,61 +484,28 @@ where
     let sample_rate = audio.sample_rate().get();
 
     let t = TypeId::of::<T>();
-    let (sample_type, is_float) = if t == TypeId::of::<u8>() {
-        (ValidatedSampleType::U8, false)
+    let sample_type = if t == TypeId::of::<u8>() {
+        ValidatedSampleType::U8
     } else if t == TypeId::of::<i16>() {
-        (ValidatedSampleType::I16, false)
+        ValidatedSampleType::I16
     } else if t == TypeId::of::<I24>() {
-        (ValidatedSampleType::I24, false)
+        ValidatedSampleType::I24
     } else if t == TypeId::of::<i32>() {
-        (ValidatedSampleType::I32, false)
+        ValidatedSampleType::I32
     } else if t == TypeId::of::<f32>() {
-        (ValidatedSampleType::F32, true)
+        ValidatedSampleType::F32
     } else if t == TypeId::of::<f64>() {
-        (ValidatedSampleType::F64, true)
+        ValidatedSampleType::F64
     } else {
         return Err(AudioIOError::unsupported_format(
             "No AIFF encoding for this sample type".to_string(),
         ));
     };
 
-    let bits = sample_type.bits_per_sample().get() as u16;
     let bytes_per_sample = sample_type.bytes_per_sample().get();
     let data_size = frames * channels as usize * bytes_per_sample;
-
-    // AIFF-C is only needed for float payloads; integer audio stays plain AIFF
-    // for maximum compatibility with older readers.
-    let comm_body_len: usize = if is_float { 18 + 4 + 2 } else { 18 }; // + compression code + empty pstring
-    let fver_len: usize = if is_float { 8 + 4 } else { 0 };
-    let ssnd_body_len = 8 + data_size;
-    let ssnd_pad = ssnd_body_len & 1;
-    let form_size = 4 + fver_len + (8 + comm_body_len) + (8 + ssnd_body_len) + ssnd_pad;
-
-    writer.write_all(b"FORM")?;
-    writer.write_all(&(form_size as u32).to_be_bytes())?;
-    writer.write_all(if is_float { b"AIFC" } else { b"AIFF" })?;
-
-    if is_float {
-        writer.write_all(b"FVER")?;
-        writer.write_all(&4u32.to_be_bytes())?;
-        writer.write_all(&AIFC_VERSION_1.to_be_bytes())?;
-    }
-
-    writer.write_all(b"COMM")?;
-    writer.write_all(&(comm_body_len as u32).to_be_bytes())?;
-    writer.write_all(&channels.to_be_bytes())?;
-    writer.write_all(&(frames as u32).to_be_bytes())?;
-    writer.write_all(&bits.to_be_bytes())?;
-    writer.write_all(&encode_extended(sample_rate as f64))?;
-    if is_float {
-        writer.write_all(if bits == 32 { b"fl32" } else { b"fl64" })?;
-        writer.write_all(&[0u8, 0u8])?; // empty pstring (length 0 + pad)
-    }
-
-    writer.write_all(b"SSND")?;
-    writer.write_all(&(ssnd_body_len as u32).to_be_bytes())?;
-    writer.write_all(&0u32.to_be_bytes())?; // offset
-    writer.write_all(&0u32.to_be_bytes())?; // blockSize
+    let ssnd_pad = data_size & 1;
+    write_aiff_header(&mut writer, channels, frames as u32, sample_rate, sample_type, data_size)?;
 
     // Serialise big-endian frame by frame through a fixed buffer, so no copy of the signal is made.
     const TILE_BYTES: usize = 8 * 1024;
@@ -561,8 +528,87 @@ where
     Ok(())
 }
 
+/// Where the fields that depend on the length of the audio sit in an AIFF header written by
+/// [`write_aiff_header`], as byte offsets from its start.
+pub(crate) struct AiffHeaderLayout {
+    /// The `FORM` chunk size.
+    pub form_size: u64,
+    /// The `COMM` chunk's frame count.
+    pub frames: u64,
+    /// The `SSND` chunk size.
+    pub ssnd_size: u64,
+    /// Bytes before the first sample.
+    pub len: u64,
+}
+
+impl AiffHeaderLayout {
+    /// The layout for samples of `sample_type`: floats need AIFF-C, which adds an `FVER` chunk
+    /// and a compression type.
+    pub(crate) const fn new(sample_type: ValidatedSampleType) -> Self {
+        let is_float = matches!(sample_type, ValidatedSampleType::F32 | ValidatedSampleType::F64);
+        let fver_len: u64 = if is_float { 12 } else { 0 };
+        let comm_body_len: u64 = if is_float { 24 } else { 18 };
+        let comm = 12 + fver_len;
+        let ssnd = comm + 8 + comm_body_len;
+        Self {
+            form_size: 4,
+            frames: comm + 10,
+            ssnd_size: ssnd + 4,
+            len: ssnd + 16,
+        }
+    }
+}
+
+/// Write the header of an AIFF file (integer types) or AIFF-C file (`fl32`/`fl64`) holding
+/// `frames` frames and `data_size` bytes of samples, up to the first sample.
+pub(crate) fn write_aiff_header<W: std::io::Write>(
+    writer: &mut W,
+    channels: u16,
+    frames: u32,
+    sample_rate: u32,
+    sample_type: ValidatedSampleType,
+    data_size: usize,
+) -> AudioIOResult<()> {
+    let is_float = matches!(sample_type, ValidatedSampleType::F32 | ValidatedSampleType::F64);
+    let bits = sample_type.bits_per_sample().get() as u16;
+    let layout = AiffHeaderLayout::new(sample_type);
+
+    // AIFF-C is only needed for float payloads; integer audio stays plain AIFF
+    // for maximum compatibility with older readers.
+    let comm_body_len: u32 = if is_float { 18 + 4 + 2 } else { 18 }; // + compression code + empty pstring
+    let ssnd_body_len = 8 + data_size;
+    let form_size = layout.len as usize - 8 + data_size + (data_size & 1);
+
+    writer.write_all(b"FORM")?;
+    writer.write_all(&(form_size as u32).to_be_bytes())?;
+    writer.write_all(if is_float { b"AIFC" } else { b"AIFF" })?;
+
+    if is_float {
+        writer.write_all(b"FVER")?;
+        writer.write_all(&4u32.to_be_bytes())?;
+        writer.write_all(&AIFC_VERSION_1.to_be_bytes())?;
+    }
+
+    writer.write_all(b"COMM")?;
+    writer.write_all(&comm_body_len.to_be_bytes())?;
+    writer.write_all(&channels.to_be_bytes())?;
+    writer.write_all(&frames.to_be_bytes())?;
+    writer.write_all(&bits.to_be_bytes())?;
+    writer.write_all(&encode_extended(sample_rate as f64))?;
+    if is_float {
+        writer.write_all(if bits == 32 { b"fl32" } else { b"fl64" })?;
+        writer.write_all(&[0u8, 0u8])?; // empty pstring (length 0 + pad)
+    }
+
+    writer.write_all(b"SSND")?;
+    writer.write_all(&(ssnd_body_len as u32).to_be_bytes())?;
+    writer.write_all(&0u32.to_be_bytes())?; // offset
+    writer.write_all(&0u32.to_be_bytes())?; // blockSize
+    Ok(())
+}
+
 /// Append one sample in AIFF's on-disk encoding (big-endian, signed 8-bit).
-fn write_sample_be<T>(out: &mut Vec<u8>, sample: T, sample_type: ValidatedSampleType)
+pub(crate) fn write_sample_be<T>(out: &mut Vec<u8>, sample: T, sample_type: ValidatedSampleType)
 where
     T: StandardSample + 'static,
 {

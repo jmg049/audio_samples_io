@@ -76,12 +76,12 @@
     doc = r#" | Stream any supported file | `open_streamed_any` (reads samples), [`open_streamed_dyn`] (trait object, no samples) |"#
 )]
 #![cfg_attr(
-    any(feature = "wav", feature = "flac"),
-    doc = r#" | Write a stream to WAV or FLAC | [`create_streamed`], [`create_streamed_with`] |"#
+    any(feature = "wav", feature = "flac", feature = "aiff"),
+    doc = r#" | Write a stream to WAV, FLAC or AIFF | [`create_streamed`], [`create_streamed_with`] |"#
 )]
 #![cfg_attr(
-    not(any(feature = "wav", feature = "flac")),
-    doc = r#" | Write a stream to WAV or FLAC | `create_streamed`, `create_streamed_with` |"#
+    not(any(feature = "wav", feature = "flac", feature = "aiff")),
+    doc = r#" | Write a stream to WAV, FLAC or AIFF | `create_streamed`, `create_streamed_with` |"#
 )]
 #![cfg_attr(
     feature = "wav",
@@ -109,12 +109,12 @@
 //! [`AudioStreamReader`] (position, seeking, format) and the writers
 //! [`AudioStreamWriter`](traits::AudioStreamWriter) and [`AudioStreamWrite`](traits::AudioStreamWrite);
 #![cfg_attr(
-    any(feature = "wav", feature = "flac"),
-    doc = r#" [`StreamedAudioWriter`] writes WAV or FLAC through one type."#
+    any(feature = "wav", feature = "flac", feature = "aiff"),
+    doc = r#" [`StreamedAudioReader`] reads and [`StreamedAudioWriter`] writes WAV, FLAC or AIFF through one type."#
 )]
 #![cfg_attr(
-    not(any(feature = "wav", feature = "flac")),
-    doc = r#" `StreamedAudioWriter` writes WAV or FLAC through one type."#
+    not(any(feature = "wav", feature = "flac", feature = "aiff")),
+    doc = r#" `StreamedAudioReader` reads and `StreamedAudioWriter` writes WAV, FLAC or AIFF through one type."#
 )]
 //!
 //! ```rust
@@ -169,23 +169,21 @@
     not(feature = "flac"),
     doc = r#" | `flac` | `flac`; `open_streamed_flac`, `create_streamed_flac` and the other FLAC functions |"#
 )]
-#![cfg_attr(feature = "aiff", doc = r#" | `aiff` | [`aiff`] |"#)]
-#![cfg_attr(not(feature = "aiff"), doc = r#" | `aiff` | `aiff` |"#)]
+#![cfg_attr(
+    feature = "aiff",
+    doc = r#" | `aiff` | [`aiff`]; [`create_streamed_aiff`] and the other AIFF functions |"#
+)]
+#![cfg_attr(
+    not(feature = "aiff"),
+    doc = r#" | `aiff` | `aiff`; `create_streamed_aiff` and the other AIFF functions |"#
+)]
 #![cfg_attr(
     any(feature = "wav", feature = "flac", feature = "aiff"),
-    doc = r#" | `wav`, `flac` or `aiff` | [`streaming`]; [`open_streamed_any`] |"#
+    doc = r#" | `wav`, `flac` or `aiff` | [`streaming`]; [`open_streamed_any`], [`create_streamed`] |"#
 )]
 #![cfg_attr(
     not(any(feature = "wav", feature = "flac", feature = "aiff")),
-    doc = r#" | `wav`, `flac` or `aiff` | `streaming`; `open_streamed_any` |"#
-)]
-#![cfg_attr(
-    any(feature = "wav", feature = "flac"),
-    doc = r#" | `wav` or `flac` | [`create_streamed`] |"#
-)]
-#![cfg_attr(
-    not(any(feature = "wav", feature = "flac")),
-    doc = r#" | `wav` or `flac` | `create_streamed` |"#
+    doc = r#" | `wav`, `flac` or `aiff` | `streaming`; `open_streamed_any`, `create_streamed` |"#
 )]
 #![cfg_attr(
     feature = "resampling",
@@ -244,7 +242,7 @@ pub use crate::aiff::{AiffFile, write_aiff};
 pub mod streaming;
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub use crate::streaming::StreamedAudioReader;
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub use crate::streaming::StreamedAudioWriter;
 
 mod fastio;
@@ -256,7 +254,7 @@ pub mod python;
 
 #[cfg(feature = "resampling")]
 use std::num::NonZeroU32;
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 use std::{any::TypeId, io::BufWriter};
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 use std::{fs::File, io::BufReader};
@@ -288,7 +286,7 @@ pub use crate::{
 pub(crate) const MAX_MMAP_SIZE: u64 = 512 * 1024 * 1024; // 512MB for memory mapping
 
 /// Buffer of the streamed writers that open a file themselves.
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 const STREAMED_WRITE_BUFFER_BYTES: usize = 16 * 1024;
 
 /// A source that implements both [`Read`] and [`Seek`], implemented for every such type.
@@ -800,20 +798,25 @@ where
     }
 }
 
-/// Create a streaming writer to a file path, choosing WAV or FLAC from the extension.
+/// Create a streaming writer to a file path, choosing WAV, FLAC or AIFF from the extension.
 ///
 /// Returns a format-agnostic [`StreamedAudioWriter`]; for the concrete per-format writer
 /// use
-#[cfg_attr(feature = "wav", doc = r#" [`create_streamed_writer`] (WAV)"#)]
+#[cfg_attr(feature = "wav", doc = r#" [`create_streamed_writer`] (WAV),"#)]
 #[cfg_attr(
     not(feature = "wav"),
-    doc = r#" `create_streamed_writer` (WAV, requires the `wav` feature)"#
+    doc = r#" `create_streamed_writer` (WAV, requires the `wav` feature),"#
 )]
-/// or
-#[cfg_attr(feature = "flac", doc = r#" [`create_streamed_flac`] (FLAC)."#)]
+#[cfg_attr(feature = "flac", doc = r#" [`create_streamed_flac`] (FLAC)"#)]
 #[cfg_attr(
     not(feature = "flac"),
-    doc = r#" `create_streamed_flac` (FLAC, requires the `flac` feature)."#
+    doc = r#" `create_streamed_flac` (FLAC, requires the `flac` feature)"#
+)]
+/// or
+#[cfg_attr(feature = "aiff", doc = r#" [`create_streamed_aiff`] (AIFF)."#)]
+#[cfg_attr(
+    not(feature = "aiff"),
+    doc = r#" `create_streamed_aiff` (AIFF, requires the `aiff` feature)."#
 )]
 ///
 /// The sample type is inferred from the generic parameter `T`. Use the turbofish
@@ -834,7 +837,7 @@ where
 /// writer.finalize()?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub fn create_streamed<P, T>(
     fp: P,
     channels: u16,
@@ -874,7 +877,7 @@ where
 /// writer.finalize()?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub fn create_streamed_with_options<P, T>(
     fp: P,
     channels: u16,
@@ -895,7 +898,7 @@ where
 /// Create a streaming writer to any [`WriteSeek`] destination with an explicit format.
 ///
 /// The format-agnostic, bring-your-own-writer counterpart of [`write_with`]: returns a
-/// [`StreamedAudioWriter`] that encodes as WAV or FLAC according to `format`. The output
+/// [`StreamedAudioWriter`] that encodes as WAV, FLAC or AIFF according to `format`. The output
 /// sample type / bit depth is derived from `T`.
 ///
 /// ```no_run
@@ -910,7 +913,7 @@ where
 /// writer.finalize()?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub fn create_streamed_with<W, T>(
     writer: W,
     channels: u16,
@@ -953,6 +956,24 @@ where
                     writer,
                     channels,
                     sample_rate,
+                )?))
+            }
+        },
+        FileType::AIFF => {
+            #[cfg(not(feature = "aiff"))]
+            {
+                let _ = (writer, channels, sample_rate);
+                Err(AudioIOError::missing_feature(
+                    "'aiff' feature must be enabled for AIFF streaming writes",
+                ))
+            }
+            #[cfg(feature = "aiff")]
+            {
+                Ok(StreamedAudioWriter::Aiff(aiff::StreamedAiffWriter::new(
+                    writer,
+                    channels,
+                    sample_rate,
+                    validated_sample_type_of::<T>()?,
                 )?))
             }
         },
@@ -1026,6 +1047,71 @@ where
     flac_writer_for_type::<T, W>(writer, channels, sample_rate)
 }
 
+/// Create a streaming AIFF writer to a file path.
+///
+/// The output sample type is `T`: integers are written as AIFF and floats as AIFF-C, as
+/// [`write`](fn@crate::write) does. The header's sizes and frame count are filled in by
+/// [`finalize`](crate::traits::AudioStreamWriter::finalize).
+///
+/// [`create_streamed`] returns the format-agnostic [`StreamedAudioWriter`]; this function returns
+/// the concrete AIFF writer.
+///
+/// # Errors
+///
+/// Returns an error if the path does not have an AIFF extension, if `channels` or `sample_rate`
+/// is zero, or if the file cannot be created.
+///
+/// # Example
+///
+/// ```no_run
+/// use audio_samples_io::create_streamed_aiff;
+/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
+///
+/// let mut writer = create_streamed_aiff::<_, i16>("output.aiff", 2, 44100)?;
+/// let chunk = AudioSamples::<i16>::zeros_multi(channels!(2), nzu!(4096), sample_rate!(44100));
+/// writer.write_frames(&chunk)?;
+/// writer.finalize()?;
+/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// ```
+#[cfg(feature = "aiff")]
+pub fn create_streamed_aiff<P, T>(
+    fp: P,
+    channels: u16,
+    sample_rate: u32,
+) -> AudioIOResult<aiff::StreamedAiffWriter<BufWriter<File>>>
+where
+    P: AsRef<Path>,
+    T: StandardSample + 'static,
+{
+    let path = fp.as_ref();
+    match FileType::from_path(path) {
+        FileType::AIFF => {
+            let file = fastio::open_for_streaming(path)?;
+            let writer = BufWriter::with_capacity(STREAMED_WRITE_BUFFER_BYTES, file);
+            create_streamed_aiff_writer::<_, T>(writer, channels, sample_rate)
+        },
+        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+            "Unsupported output format for streaming AIFF write: {other:?}"
+        ))),
+    }
+}
+
+/// Create a streaming AIFF writer to any [`WriteSeek`] destination, such as an in-memory
+/// cursor. See [`create_streamed_aiff`].
+#[cfg(feature = "aiff")]
+pub fn create_streamed_aiff_writer<W, T>(
+    writer: W,
+    channels: u16,
+    sample_rate: u32,
+) -> AudioIOResult<aiff::StreamedAiffWriter<W>>
+where
+    W: WriteSeek,
+    T: StandardSample + 'static,
+{
+    aiff::StreamedAiffWriter::new(writer, channels, sample_rate, validated_sample_type_of::<T>()?)
+}
+
 /// Construct a [`StreamedFlacWriter`] for sample type `T` at the default compression level.
 ///
 /// Shared by [`create_streamed_flac`] and [`create_streamed_flac_writer`].
@@ -1077,7 +1163,7 @@ where
 }
 
 /// Map a Rust sample type to its [`ValidatedSampleType`].
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 fn validated_sample_type_of<T>() -> AudioIOResult<ValidatedSampleType>
 where
     T: StandardSample + 'static,
@@ -1098,7 +1184,7 @@ where
         Ok(ValidatedSampleType::F64)
     } else {
         Err(AudioIOError::unsupported_format(format!(
-            "No WAV encoding for sample type (TypeId: {id:?})"
+            "No encoding for sample type (TypeId: {id:?})"
         )))
     }
 }
