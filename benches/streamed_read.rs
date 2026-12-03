@@ -1,4 +1,5 @@
-//! Streamed reads of WAV, AIFF and FLAC, from a path and from memory, at several chunk sizes.
+//! Streamed reads of WAV, AIFF and FLAC, and of Ogg Opus with the `opus` feature, from a path
+//! and from memory, at several chunk sizes.
 //!
 //! Each case reads a whole stereo file with `read_frames_into` into one reused `f32` buffer.
 //! `cargo bench --bench streamed_read -- --test` runs every case once without timing it.
@@ -35,9 +36,7 @@ struct Asset {
 }
 
 fn signal() -> AudioSamples<'static, f32> {
-    let data: Vec<f32> = (0..2 * FRAMES)
-        .map(|i| ((i as f32) * 0.000_37).sin() * 0.5)
-        .collect();
+    let data: Vec<f32> = (0..2 * FRAMES).map(|i| ((i as f32) * 0.000_37).sin() * 0.5).collect();
     let data = ndarray::Array2::from_shape_vec((2, FRAMES), data).expect("shape");
     AudioSamples::new_multi_channel(data, NonZeroU32::new(SAMPLE_RATE).expect("rate")).expect("audio")
 }
@@ -47,12 +46,16 @@ fn assets() -> Vec<Asset> {
     let audio = signal();
     let audio_i16 = audio.to_format::<i16>();
     let mut out = Vec::new();
-    for (label, ext, is_float) in [
+    let mut cases = vec![
         ("wav_i16", "wav", false),
         ("wav_f32", "wav", true),
         ("aiff_i16", "aiff", false),
         ("flac_i16", "flac", false),
-    ] {
+    ];
+    if cfg!(feature = "opus") {
+        cases.push(("opus_f32", "opus", true));
+    }
+    for (label, ext, is_float) in cases {
         let path = Path::new(ASSET_DIR).join(format!("streamed_{label}.{ext}"));
         if is_float {
             write(&path, &audio).expect("write asset");
@@ -86,6 +89,11 @@ fn read_path(asset: &Asset, chunk: NonZeroUsize) -> usize {
     match asset.path.extension().and_then(|e| e.to_str()) {
         Some("wav") => drain(&mut open_streamed(&asset.path).expect("open"), chunk),
         Some("flac") => drain(&mut open_streamed_flac(&asset.path).expect("open"), chunk),
+        #[cfg(feature = "opus")]
+        Some("opus") => drain(
+            &mut audio_samples_io::open_streamed_opus(&asset.path).expect("open"),
+            chunk,
+        ),
         _ => {
             let reader = BufReader::new(File::open(&asset.path).expect("open"));
             drain(
@@ -102,6 +110,11 @@ fn read_memory(asset: &Asset, chunk: NonZeroUsize) -> usize {
         Some("wav") => drain(&mut StreamedWavFile::new(cursor).expect("open"), chunk),
         Some("flac") => drain(
             &mut audio_samples_io::flac::StreamedFlacFile::new(cursor).expect("open"),
+            chunk,
+        ),
+        #[cfg(feature = "opus")]
+        Some("opus") => drain(
+            &mut audio_samples_io::StreamedOpusFile::new(cursor).expect("open"),
             chunk,
         ),
         _ => drain(&mut StreamedAiffFile::new(cursor).expect("open"), chunk),

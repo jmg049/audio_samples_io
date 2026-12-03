@@ -11,7 +11,7 @@
 
 Rust crate providing audio file I/O utilities and helpers.
 
-`audio_samples_io` is the I/O layer of the AudioSamples ecosystem. It builds on top of the representations provided by `audio_samples` to provide reading, writing, and streaming for WAV, FLAC and AIFF files.
+`audio_samples_io` is the I/O layer of the AudioSamples ecosystem. It builds on top of the representations provided by `audio_samples` to provide reading, writing, and streaming for WAV, FLAC, AIFF and Ogg Opus files.
 
 ## The AudioSamples Ecosystem
 
@@ -20,7 +20,7 @@ Rust crate providing audio file I/O utilities and helpers.
 audio_samples
 ├── core types, signal generation, DSP, analysis
 ├── audio_samples_io
-│   └── file I/O: read and write WAV, FLAC and AIFF
+│   └── file I/O: read and write WAV, FLAC, AIFF and Opus
 ├── audio_samples_python
 │   └── python bindings via PyO3
 ├── audio_samples_streaming
@@ -32,18 +32,19 @@ audio_samples
 | Crate | What it provides | Start here if... |
 |---|---|---|
 | [`audio_samples`](https://crates.io/crates/audio_samples) | `AudioSamples<T>`, core types, signal generation, DSP, analysis | You need in-memory audio representations or signal processing primitives |
-| [`audio_samples_io`](https://crates.io/crates/audio_samples_io) | Read and write WAV, FLAC and AIFF files | You need to load or save audio files with minimal setup |
+| [`audio_samples_io`](https://crates.io/crates/audio_samples_io) | Read and write WAV, FLAC, AIFF and Opus files | You need to load or save audio files with minimal setup |
 | [`audio_samples_python`](https://crates.io/crates/audio_samples_python) | Python bindings via PyO3 and NumPy interop | You want to use the library from Python or integrate with Python workflows |
 | [`audio_samples_streaming`](https://crates.io/crates/audio_samples_streaming) | Chunk-based streaming, real-time device I/O, async pipelines | You need real-time audio processing or streaming pipelines |
 | [`audio_samples_ml`](https://crates.io/crates/audio_samples_ml) | Speech-to-text (STT) and text-to-speech (TTS) integrations | You want to integrate transcription or synthesis into your audio pipeline |
 
 ## NOTE: Still under development
 
-Currently supports `.wav` (including RF64/BW64 64-bit variants for files over 4 GiB), `.flac`, and `.aiff`/AIFF-C files. Read paths detect the container from the file's magic bytes, falling back to the extension.
+Currently supports `.wav` (including RF64/BW64 64-bit variants for files over 4 GiB), `.flac`, and `.aiff`/AIFF-C files. With the `opus` feature it also reads and writes Ogg Opus (`.opus`) files, through the pure-Rust [`ruopus`](https://crates.io/crates/ruopus) codec. Read paths detect the container from the file's magic bytes, falling back to the extension.
+
+Opus always decodes at 48 kHz, so an Opus file reads as 48 kHz audio. Writing Opus takes 48 kHz mono or stereo audio. Audio at any other rate is an error, not resampled: resample it to 48 kHz first.
 
 Planned:
 
-- opus / ogg
 - mp3
 
 ## Quick start
@@ -87,10 +88,11 @@ cargo bench --bench wav_rw --features "wav"
 cargo bench --bench flac_rw --features "flac"
 ```
 
-Streamed reads of WAV, AIFF and FLAC, from a path and from memory, at several chunk sizes:
+Streamed reads of WAV, AIFF and FLAC, from a path and from memory, at several chunk sizes. Add the `opus` feature to include Ogg Opus:
 
 ```bash
 cargo bench --bench streamed_read --features full
+cargo bench --bench streamed_read --features full,opus
 ```
 
 I have included a small benchmark reported binary for collating benchmarks to a markdown file

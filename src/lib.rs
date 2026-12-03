@@ -11,6 +11,7 @@
 //! | WAV | RIFF, RF64 and BW64; 8- to 32-bit PCM, 32- and 64-bit float, A-law, μ-law, IMA and Microsoft ADPCM | RIFF up to 4 GiB; PCM and float in the sample type of the audio |
 //! | FLAC | 1 to 32 bits per sample, up to 8 channels | 16-bit for `i16` audio and 24-bit otherwise; compression levels 0 to 8 |
 //! | AIFF, AIFF-C | Big- and little-endian PCM, 32- and 64-bit float | PCM and float |
+//! | Ogg Opus (`opus` feature) | Any channel layout, decoded at 48 kHz | 48 kHz mono or stereo |
 //!
 //! Reading finds the format from the file's first bytes and falls back to the
 //! extension; writing chooses it from the extension. Conversion between the
@@ -68,20 +69,36 @@
     doc = r#" | Stream a FLAC file or reader | `open_streamed_flac`, `open_streamed_flac_reader` |"#
 )]
 #![cfg_attr(
-    any(feature = "wav", feature = "flac", feature = "aiff"),
+    feature = "opus",
+    doc = r#" | Stream an Ogg Opus file or reader | [`open_streamed_opus`], [`open_streamed_opus_reader`] |"#
+)]
+#![cfg_attr(
+    not(feature = "opus"),
+    doc = r#" | Stream an Ogg Opus file or reader | `open_streamed_opus`, `open_streamed_opus_reader` |"#
+)]
+#![cfg_attr(
+    any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
     doc = r#" | Stream any supported file | [`open_streamed_any`] (reads samples), [`open_streamed_dyn`] (trait object, no samples) |"#
 )]
 #![cfg_attr(
-    not(any(feature = "wav", feature = "flac", feature = "aiff")),
+    not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
     doc = r#" | Stream any supported file | `open_streamed_any` (reads samples), [`open_streamed_dyn`] (trait object, no samples) |"#
 )]
 #![cfg_attr(
-    any(feature = "wav", feature = "flac", feature = "aiff"),
-    doc = r#" | Write a stream to WAV, FLAC or AIFF | [`create_streamed`], [`create_streamed_with`] |"#
+    any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
+    doc = r#" | Write a stream to WAV, FLAC, AIFF or Ogg Opus | [`create_streamed`], [`create_streamed_with`] |"#
 )]
 #![cfg_attr(
-    not(any(feature = "wav", feature = "flac", feature = "aiff")),
-    doc = r#" | Write a stream to WAV, FLAC or AIFF | `create_streamed`, `create_streamed_with` |"#
+    not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
+    doc = r#" | Write a stream to WAV, FLAC, AIFF or Ogg Opus | `create_streamed`, `create_streamed_with` |"#
+)]
+#![cfg_attr(
+    feature = "opus",
+    doc = r#" | Write an Ogg Opus stream to a file, pipe or socket | [`create_streamed_opus`], [`create_streamed_opus_writer`] |"#
+)]
+#![cfg_attr(
+    not(feature = "opus"),
+    doc = r#" | Write an Ogg Opus stream to a file, pipe or socket | `create_streamed_opus`, `create_streamed_opus_writer` |"#
 )]
 #![cfg_attr(
     feature = "wav",
@@ -109,12 +126,12 @@
 //! [`AudioStreamReader`] (position, seeking, format) and the writers
 //! [`AudioStreamWriter`](traits::AudioStreamWriter) and [`AudioStreamWrite`](traits::AudioStreamWrite);
 #![cfg_attr(
-    any(feature = "wav", feature = "flac", feature = "aiff"),
-    doc = r#" [`StreamedAudioReader`] reads and [`StreamedAudioWriter`] writes WAV, FLAC or AIFF through one type."#
+    any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
+    doc = r#" [`StreamedAudioReader`] reads and [`StreamedAudioWriter`] writes WAV, FLAC, AIFF or Ogg Opus through one type."#
 )]
 #![cfg_attr(
-    not(any(feature = "wav", feature = "flac", feature = "aiff")),
-    doc = r#" `StreamedAudioReader` reads and `StreamedAudioWriter` writes WAV, FLAC or AIFF through one type."#
+    not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
+    doc = r#" `StreamedAudioReader` reads and `StreamedAudioWriter` writes WAV, FLAC, AIFF or Ogg Opus through one type."#
 )]
 //!
 //! ```rust
@@ -178,12 +195,20 @@
     doc = r#" | `aiff` | `aiff`; `create_streamed_aiff` and the other AIFF functions |"#
 )]
 #![cfg_attr(
-    any(feature = "wav", feature = "flac", feature = "aiff"),
-    doc = r#" | `wav`, `flac` or `aiff` | [`streaming`]; [`open_streamed_any`], [`create_streamed`] |"#
+    feature = "opus",
+    doc = r#" | `opus` | [`opus`]; [`open_streamed_opus`], [`create_streamed_opus`] and the other Opus functions, through the `ruopus` codec |"#
 )]
 #![cfg_attr(
-    not(any(feature = "wav", feature = "flac", feature = "aiff")),
-    doc = r#" | `wav`, `flac` or `aiff` | `streaming`; `open_streamed_any`, `create_streamed` |"#
+    not(feature = "opus"),
+    doc = r#" | `opus` | `opus`; `open_streamed_opus`, `create_streamed_opus` and the other Opus functions, through the `ruopus` codec |"#
+)]
+#![cfg_attr(
+    any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
+    doc = r#" | `wav`, `flac`, `aiff` or `opus` | [`streaming`]; [`open_streamed_any`], [`create_streamed`] |"#
+)]
+#![cfg_attr(
+    not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
+    doc = r#" | `wav`, `flac`, `aiff` or `opus` | `streaming`; `open_streamed_any`, `create_streamed` |"#
 )]
 #![cfg_attr(
     feature = "resampling",
@@ -238,11 +263,17 @@ pub mod aiff;
 #[cfg(feature = "aiff")]
 pub use crate::aiff::{AiffFile, write_aiff};
 
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(feature = "opus")]
+pub mod opus;
+
+#[cfg(feature = "opus")]
+pub use crate::opus::{OpusFile, StreamedOpusFile, StreamedOpusWriter, write_opus};
+
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub mod streaming;
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub use crate::streaming::StreamedAudioReader;
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub use crate::streaming::StreamedAudioWriter;
 
 mod fastio;
@@ -252,11 +283,13 @@ pub use crate::fastio::{set_thread_limit, thread_limit};
 #[cfg(feature = "numpy")]
 pub mod python;
 
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+use std::any::TypeId;
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
+use std::io::BufWriter;
 #[cfg(feature = "resampling")]
 use std::num::NonZeroU32;
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
-use std::{any::TypeId, io::BufWriter};
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 use std::{fs::File, io::BufReader};
 use std::{
     io::{Read, Seek, Write},
@@ -286,7 +319,7 @@ pub use crate::{
 pub(crate) const MAX_MMAP_SIZE: u64 = 512 * 1024 * 1024; // 512MB for memory mapping
 
 /// Buffer of the streamed writers that open a file themselves.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 const STREAMED_WRITE_BUFFER_BYTES: usize = 16 * 1024;
 
 /// A source that implements both [`Read`] and [`Seek`], implemented for every such type.
@@ -357,6 +390,16 @@ pub fn peek_native_type<P: AsRef<Path>>(fp: P) -> AudioIOResult<ValidatedSampleT
                 Ok(aiff_file.sample_type())
             }
         },
+        // Opus decodes to f32; the file need not be read to know it.
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'opus' feature must be enabled to peek Opus files",
+            ));
+
+            #[cfg(feature = "opus")]
+            Ok(ValidatedSampleType::F32)
+        },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "peek_native_type does not support: {other:?}"
         ))),
@@ -367,7 +410,7 @@ pub fn peek_native_type<P: AsRef<Path>>(fp: P) -> AudioIOResult<ValidatedSampleT
 /// length) without decoding the samples.
 ///
 /// The format is found from the file's first bytes, falling back to the extension.
-/// WAV, FLAC and AIFF are supported, each with its feature enabled.
+/// WAV, FLAC, AIFF and Ogg Opus are supported, each with its feature enabled.
 ///
 /// # Errors
 ///
@@ -418,6 +461,16 @@ pub fn info<P: AsRef<Path>>(fp: P) -> AudioIOResult<BaseAudioInfo> {
                 aiff_file.base_info()
             }
         },
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'opus' feature must be enabled to read Opus files",
+            ));
+
+            // The headers and the last page only.
+            #[cfg(feature = "opus")]
+            open_streamed_opus(path)?.base_info()
+        },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format: {other:?}"
         ))),
@@ -427,9 +480,10 @@ pub fn info<P: AsRef<Path>>(fp: P) -> AudioIOResult<BaseAudioInfo> {
 /// Reads a whole audio file as samples of type `T`.
 ///
 /// The format is found from the file's first bytes, falling back to the extension.
-/// WAV, FLAC and AIFF are supported, each with its feature enabled. Samples stored in
+/// WAV, FLAC, AIFF and Ogg Opus are supported, each with its feature enabled. Samples stored in
 /// another format are converted with the scaling rules of
-/// [`audio_samples::conversions`], so full scale stays full scale.
+/// [`audio_samples::conversions`], so full scale stays full scale. Opus files always read as
+/// 48 kHz audio, the rate Opus decodes at.
 ///
 /// ```no_run
 /// use audio_samples::AudioSamples;
@@ -493,6 +547,19 @@ where
             {
                 let aiff_file = AiffFile::open_with_options(path, OpenOptions::default())?;
                 let samples = aiff_file.read::<T>()?;
+                Ok(samples.into_owned())
+            }
+        },
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'opus' feature must be enabled to read Opus files",
+            ));
+
+            #[cfg(feature = "opus")]
+            {
+                let opus_file = OpusFile::open_with_options(path, OpenOptions::default())?;
+                let samples = opus_file.read::<T>()?;
                 Ok(samples.into_owned())
             }
         },
@@ -671,8 +738,61 @@ where
     flac::StreamedFlacFile::new(reader)
 }
 
-/// Open a WAV, FLAC or AIFF file for streaming reads, choosing the format from the file
-/// extension.
+/// Open an Ogg Opus file for streaming reads, with seeking.
+///
+/// Reads the headers and the last page, which gives the length, and decodes frames on demand.
+/// Frames come out at 48 kHz, the rate Opus decodes at; see [`opus`] for more.
+///
+/// # Errors
+///
+/// Returns an error if the file is not Ogg Opus, cannot be opened, or its headers are not valid.
+///
+/// # Example
+///
+/// ```no_run
+/// use audio_samples_io::open_streamed_opus;
+/// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
+///
+/// let mut stream = open_streamed_opus("speech.opus")?;
+/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(960), sample_rate!(48_000));
+/// while stream.read_frames_into(&mut buffer, nzu!(960))? > 0 {
+///     // Process buffer...
+/// }
+/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// ```
+#[cfg(feature = "opus")]
+pub fn open_streamed_opus<P>(fp: P) -> AudioIOResult<opus::StreamedOpusFile<BufReader<File>>>
+where
+    P: AsRef<Path>,
+{
+    let path = fp.as_ref();
+    match FileType::detect(path) {
+        FileType::Opus => {
+            let reader = BufReader::new(File::open(path)?);
+            opus::StreamedOpusFile::new_with_path(reader, path.to_path_buf())
+        },
+        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+            "Unsupported file format for Opus streaming: {other:?}"
+        ))),
+    }
+}
+
+/// Open any `Read + Seek` source, such as an in-memory cursor, for streaming Ogg Opus reads.
+/// See [`open_streamed_opus`].
+///
+/// # Errors
+///
+/// Returns an error if the headers are not valid Ogg Opus or reading fails.
+#[cfg(feature = "opus")]
+pub fn open_streamed_opus_reader<R>(reader: R) -> AudioIOResult<opus::StreamedOpusFile<R>>
+where
+    R: ReadSeek,
+{
+    opus::StreamedOpusFile::new(reader)
+}
+
+/// Open a WAV, FLAC, AIFF or Ogg Opus file for streaming reads. The format is found from the
+/// file's first bytes, falling back to the extension.
 ///
 /// Returns a [`StreamedAudioReader`], which implements [`AudioStreamReader`] for position and
 /// seeking and [`AudioStreamRead`](traits::AudioStreamRead) for decoding samples, so the same code
@@ -701,7 +821,7 @@ where
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub fn open_streamed_any<P>(fp: P) -> AudioIOResult<StreamedAudioReader<BufReader<File>>>
 where
     P: AsRef<Path>,
@@ -742,6 +862,15 @@ where
                 )?))
             }
         },
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'opus' feature must be enabled for Opus streaming",
+            ));
+
+            #[cfg(feature = "opus")]
+            Ok(StreamedAudioReader::Opus(open_streamed_opus(path)?))
+        },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for streaming: {other:?}"
         ))),
@@ -754,11 +883,11 @@ where
 /// and seeking for any supported format. A trait object cannot decode samples, because
 /// `read_frames_into` is generic over the sample type. To read samples from any format, use
 #[cfg_attr(
-    any(feature = "wav", feature = "flac", feature = "aiff"),
+    any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
     doc = r#" [`open_streamed_any`], which opens the same files as a [`StreamedAudioReader`]."#
 )]
 #[cfg_attr(
-    not(any(feature = "wav", feature = "flac", feature = "aiff")),
+    not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
     doc = r#" `open_streamed_any` (requires a format feature)."#
 )]
 ///
@@ -783,23 +912,26 @@ pub fn open_streamed_dyn<P>(fp: P) -> AudioIOResult<Box<dyn AudioStreamReader>>
 where
     P: AsRef<Path>,
 {
-    #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+    #[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
     {
         Ok(Box::new(open_streamed_any(fp)?))
     }
 
-    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff")))]
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     match FileType::detect(fp.as_ref()) {
-        FileType::WAV | FileType::FLAC | FileType::AIFF => Err(crate::error::AudioIOError::missing_feature(
-            "the 'wav', 'flac' or 'aiff' feature must be enabled for streaming",
-        )),
+        FileType::WAV | FileType::FLAC | FileType::AIFF | FileType::Opus => {
+            Err(crate::error::AudioIOError::missing_feature(
+                "the 'wav', 'flac', 'aiff' or 'opus' feature must be enabled for streaming",
+            ))
+        },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for streaming: {other:?}"
         ))),
     }
 }
 
-/// Create a streaming writer to a file path, choosing WAV, FLAC or AIFF from the extension.
+/// Create a streaming writer to a file path, choosing WAV, FLAC, AIFF or Ogg Opus (`.opus`) from
+/// the extension. Opus takes only 48 kHz audio and always encodes from `f32`, whatever `T` is.
 ///
 /// Returns a format-agnostic [`StreamedAudioWriter`]; for the concrete per-format writer
 /// use
@@ -838,7 +970,7 @@ where
 /// writer.finalize()?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub fn create_streamed<P, T>(
     fp: P,
     channels: u16,
@@ -878,7 +1010,7 @@ where
 /// writer.finalize()?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub fn create_streamed_with_options<P, T>(
     fp: P,
     channels: u16,
@@ -899,8 +1031,9 @@ where
 /// Create a streaming writer to any [`WriteSeek`] destination with an explicit format.
 ///
 /// The format-agnostic, bring-your-own-writer counterpart of [`write_with`]: returns a
-/// [`StreamedAudioWriter`] that encodes as WAV, FLAC or AIFF according to `format`. The output
-/// sample type / bit depth is derived from `T`.
+/// [`StreamedAudioWriter`] that encodes as WAV, FLAC, AIFF or Ogg Opus according to `format`.
+/// The output sample type / bit depth is derived from `T`, except for Opus, which always
+/// encodes from `f32` and takes only 48 kHz audio.
 ///
 /// ```no_run
 /// use audio_samples_io::{create_streamed_with, types::FileType};
@@ -914,7 +1047,7 @@ where
 /// writer.finalize()?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub fn create_streamed_with<W, T>(
     writer: W,
     channels: u16,
@@ -975,6 +1108,23 @@ where
                     channels,
                     sample_rate,
                     validated_sample_type_of::<T>()?,
+                )?))
+            }
+        },
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            {
+                let _ = (writer, channels, sample_rate);
+                Err(AudioIOError::missing_feature(
+                    "'opus' feature must be enabled for Opus streaming writes",
+                ))
+            }
+            #[cfg(feature = "opus")]
+            {
+                Ok(StreamedAudioWriter::Opus(opus::StreamedOpusWriter::new(
+                    writer,
+                    channels,
+                    sample_rate,
                 )?))
             }
         },
@@ -1113,6 +1263,61 @@ where
     aiff::StreamedAiffWriter::new(writer, channels, sample_rate, validated_sample_type_of::<T>()?)
 }
 
+/// Create a streaming Ogg Opus writer to a file path, at 64 kb/s.
+///
+/// Opus takes 48 kHz audio with one or two channels; [`opus`] explains why. For another bit
+/// rate, use [`StreamedOpusWriter::with_bitrate`].
+///
+/// # Errors
+///
+/// Returns an error if `sample_rate` is not 48 000, if `channels` is not 1 or 2, or if the file
+/// cannot be created.
+///
+/// # Example
+///
+/// ```no_run
+/// use audio_samples_io::create_streamed_opus;
+/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
+///
+/// let mut writer = create_streamed_opus("out.opus", 2, 48_000)?;
+/// let chunk = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(4800), sample_rate!(48_000));
+/// writer.write_frames(&chunk)?;
+/// writer.finalize()?;
+/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// ```
+#[cfg(feature = "opus")]
+pub fn create_streamed_opus<P>(
+    fp: P,
+    channels: u16,
+    sample_rate: u32,
+) -> AudioIOResult<opus::StreamedOpusWriter<BufWriter<File>>>
+where
+    P: AsRef<Path>,
+{
+    let file = fastio::open_for_streaming(fp.as_ref())?;
+    let writer = BufWriter::with_capacity(STREAMED_WRITE_BUFFER_BYTES, file);
+    opus::StreamedOpusWriter::new(writer, channels, sample_rate)
+}
+
+/// Create a streaming Ogg Opus writer to any `Write` destination, at 64 kb/s. It needs no
+/// `Seek`, so a pipe or socket works. See [`create_streamed_opus`].
+///
+/// # Errors
+///
+/// As [`create_streamed_opus`], without the file.
+#[cfg(feature = "opus")]
+pub fn create_streamed_opus_writer<W>(
+    writer: W,
+    channels: u16,
+    sample_rate: u32,
+) -> AudioIOResult<opus::StreamedOpusWriter<W>>
+where
+    W: Write,
+{
+    opus::StreamedOpusWriter::new(writer, channels, sample_rate)
+}
+
 /// Construct a [`StreamedFlacWriter`] for sample type `T` at the default compression level.
 ///
 /// Shared by [`create_streamed_flac`] and [`create_streamed_flac_writer`].
@@ -1231,7 +1436,7 @@ where
 /// to the file types.
 ///
 /// [`read()`] and [`info()`] cover most uses. The format is found from the file's first
-/// bytes, falling back to the extension; WAV, FLAC and AIFF are supported, each with its
+/// bytes, falling back to the extension; WAV, FLAC, AIFF and Ogg Opus are supported, each with its
 /// feature enabled.
 ///
 /// # Errors
@@ -1282,6 +1487,18 @@ where
                 Ok(Box::new(aiff_file))
             }
         },
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'opus' feature must be enabled to open Opus files",
+            ));
+
+            #[cfg(feature = "opus")]
+            {
+                let opus_file = OpusFile::open_with_options(path, OpenOptions::default())?;
+                Ok(Box::new(opus_file))
+            }
+        },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format: {other:?}"
         ))),
@@ -1289,11 +1506,12 @@ where
 }
 
 /// Writes audio to a file, in the format named by the file's extension (`.wav`,
-/// `.flac`, `.aif`/`.aiff`).
+/// `.flac`, `.aif`/`.aiff`, `.opus`).
 ///
 /// WAV and AIFF store the samples in the audio's own sample type; FLAC stores 16-bit
 /// samples for `i16` audio and 24-bit samples otherwise. To store another sample type,
-/// use [`write_as`]. An existing file is replaced.
+/// use [`write_as`]. Opus encodes at 64 kb/s and takes only 48 kHz audio with one or two
+/// channels; other audio is an error, not resampled. An existing file is replaced.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -1339,7 +1557,7 @@ where
 {
     let path = fp.as_ref();
     // Every format is compiled out, so nothing reads the signal.
-    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff")))]
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = (audio, opts);
 
     match FileType::from_path(path) {
@@ -1386,6 +1604,20 @@ where
                 let mut file = fastio::open_for_overwrite(path)?;
                 let buf_writer = std::io::BufWriter::with_capacity(opts.write_buf_capacity, &mut file);
                 crate::aiff::write_aiff(buf_writer, audio)?;
+                Ok(fastio::finish_overwrite(&mut file)?)
+            }
+        },
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'opus' feature must be enabled to write Opus files",
+            ));
+
+            #[cfg(feature = "opus")]
+            {
+                let mut file = fastio::open_for_overwrite(path)?;
+                let buf_writer = std::io::BufWriter::with_capacity(opts.write_buf_capacity, &mut file);
+                crate::opus::write_opus(buf_writer, audio, crate::opus::DEFAULT_BITRATE)?;
                 Ok(fastio::finish_overwrite(&mut file)?)
             }
         },
@@ -1555,7 +1787,7 @@ where
     // Only the WAV writer takes options; with no format compiled in, nothing is written.
     #[cfg(not(feature = "wav"))]
     let _ = opts;
-    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff")))]
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = (writer, audio);
 
     match format {
@@ -1590,6 +1822,17 @@ where
             #[cfg(feature = "aiff")]
             {
                 crate::aiff::write_aiff(writer, audio)
+            }
+        },
+        FileType::Opus => {
+            #[cfg(not(feature = "opus"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'opus' feature must be enabled to write Opus files",
+            ));
+
+            #[cfg(feature = "opus")]
+            {
+                crate::opus::write_opus(writer, audio, crate::opus::DEFAULT_BITRATE)
             }
         },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(

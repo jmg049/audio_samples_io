@@ -7,17 +7,17 @@
 
 #[cfg(any(feature = "wav", feature = "flac"))]
 use std::any::TypeId;
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 use std::fs::File;
 #[cfg(any(feature = "wav", feature = "flac"))]
 use std::io::Write;
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 use std::io::{self, Seek};
 #[cfg(any(feature = "wav", feature = "flac"))]
 use std::marker::PhantomData;
 #[cfg(any(feature = "wav", feature = "flac"))]
 use std::mem;
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 use std::path::Path;
 use std::sync::OnceLock;
 #[cfg(any(feature = "wav", feature = "flac"))]
@@ -685,7 +685,7 @@ impl io::Read for FileAt<'_> {
 /// Truncating first costs more than the write in two common cases: tmpfs frees every page and
 /// allocates it again, and btrfs flushes a file truncated to zero when it is closed. Overwriting
 /// reuses the pages. Permissions, ownership and hard links stay as they are, as with truncation.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn open_for_overwrite(path: &Path) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(false);
@@ -697,7 +697,7 @@ pub(crate) fn open_for_overwrite(path: &Path) -> io::Result<File> {
 
 /// Cut a file opened by [`open_for_overwrite`] at the current write position. Anything that is
 /// not a regular file, such as a pipe, is left alone.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn finish_overwrite(file: &mut File) -> io::Result<()> {
     let metadata = file.metadata()?;
     if metadata.is_file() {
@@ -712,7 +712,7 @@ pub(crate) fn finish_overwrite(file: &mut File) -> io::Result<()> {
 /// Open `path` for a streamed write, whose length is unknown until it ends. The existing contents
 /// shrink to one byte instead of none: see [`open_for_overwrite`] for what zero costs, and every
 /// streamed format writes its header over that byte at once.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn open_for_streaming(path: &Path) -> io::Result<File> {
     let file = open_for_overwrite(path)?;
     let metadata = file.metadata()?;

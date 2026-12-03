@@ -100,6 +100,8 @@ pub enum FileType {
     FLAC,
     /// AIFF container
     AIFF,
+    /// Opus audio in an Ogg container (`.opus`)
+    Opus,
     /// Unknown or unsupported container
     Unknown,
 }
@@ -113,6 +115,7 @@ impl FileType {
             FileType::OGG => "ogg",
             FileType::FLAC => "flac",
             FileType::AIFF => "aiff",
+            FileType::Opus => "opus",
             FileType::Unknown => "unknown",
         }
     }
@@ -125,13 +128,14 @@ impl FileType {
             FileType::OGG => "Ogg Vorbis Container",
             FileType::FLAC => "Free Lossless Audio Codec",
             FileType::AIFF => "Audio Interchange File Format",
+            FileType::Opus => "Ogg Opus",
             FileType::Unknown => "Unknown or unsupported audio container",
         }
     }
 
     /// True if this container is compressed
     pub const fn is_compressed(self) -> bool {
-        matches!(self, FileType::MP3 | FileType::OGG | FileType::FLAC)
+        matches!(self, FileType::MP3 | FileType::OGG | FileType::FLAC | FileType::Opus)
     }
 
     /// True if this container is lossless
@@ -150,7 +154,7 @@ impl FileType {
 
     /// Number of leading bytes [`FileType::from_magic_bytes`] needs to classify
     /// any supported container.
-    pub const MAGIC_LEN: usize = 12;
+    pub const MAGIC_LEN: usize = 36;
 
     /// Detect file type from the leading bytes of the file contents.
     ///
@@ -161,7 +165,8 @@ impl FileType {
     /// | `RIFF....WAVE`, `RF64....WAVE`, `BW64....WAVE` | [`FileType::WAV`] |
     /// | `fLaC` | [`FileType::FLAC`] |
     /// | `FORM....AIFF`, `FORM....AIFC` | [`FileType::AIFF`] |
-    /// | `OggS` | [`FileType::OGG`] |
+    /// | `OggS` with an `OpusHead` packet on its first page | [`FileType::Opus`] |
+    /// | `OggS` otherwise | [`FileType::OGG`] |
     /// | `ID3` tag or an MPEG frame sync (`0xFF 0xEx/0xFx`) | [`FileType::MP3`] |
     ///
     /// Returns [`FileType::Unknown`] when `header` is too short or matches no
@@ -175,6 +180,47 @@ impl FileType {
             [b'f', b'L', b'a', b'C', ..] => FileType::FLAC,
             [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', b'F', ..]
             | [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', b'C', ..] => FileType::AIFF,
+            // An Ogg Opus file's first page holds one segment: the `OpusHead` packet, which
+            // starts after the 27-byte page header and the 1-byte segment table.
+            [
+                b'O',
+                b'g',
+                b'g',
+                b'S',
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                1,
+                _,
+                b'O',
+                b'p',
+                b'u',
+                b's',
+                b'H',
+                b'e',
+                b'a',
+                b'd',
+                ..,
+            ] => FileType::Opus,
             [b'O', b'g', b'g', b'S', ..] => FileType::OGG,
             [b'I', b'D', b'3', ..] => FileType::MP3,
             // Bare MPEG audio frame sync: 11 set bits across the first two bytes.
@@ -242,6 +288,7 @@ impl FromStr for FileType {
             "ogg" | "OGG" => Ok(FileType::OGG),
             "flac" | "FLAC" => Ok(FileType::FLAC),
             "aiff" | "aif" | "AIFF" | "AIF" => Ok(FileType::AIFF),
+            "opus" | "OPUS" => Ok(FileType::Opus),
             _ => Err(()),
         }
     }
@@ -582,7 +629,7 @@ impl Default for OpenOptions {
 }
 
 /// The samples of `audio` as a `(channels, frames)` view, for mono and multi-channel alike.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn channel_frame_view<'b, T>(audio: &'b audio_samples::AudioSamples<'_, T>) -> ndarray::ArrayView2<'b, T>
 where
     T: audio_samples::traits::StandardSample,
@@ -713,6 +760,21 @@ mod tests {
         );
         assert_eq!(FileType::from_magic_bytes(&[0xFF, 0xFB, 0x90, 0x00]), FileType::MP3);
         assert_eq!(FileType::from_magic_bytes(&[0xFF, 0xE3, 0x18, 0xC4]), FileType::MP3);
+    }
+
+    #[test]
+    fn magic_bytes_tell_opus_from_other_ogg() {
+        let mut page = b"OggS\x00\x02".to_vec();
+        page.resize(26, 0);
+        page.push(1); // one segment
+        page.push(19); // its length
+        page.extend_from_slice(b"OpusHead");
+        assert_eq!(FileType::from_magic_bytes(&page), FileType::Opus);
+
+        let mut vorbis = page[..28].to_vec();
+        vorbis.extend_from_slice(b"\x01vorbis\x00");
+        assert_eq!(FileType::from_magic_bytes(&vorbis), FileType::OGG);
+        assert_eq!(FileType::from_path("a.opus"), FileType::Opus);
     }
 
     #[test]

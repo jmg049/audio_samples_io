@@ -66,7 +66,14 @@ where
         sample_type: ValidatedSampleType,
         total_frames: Option<usize>,
     ) -> AudioIOResult<Self> {
-        Self::with_metadata(writer, channels, sample_rate, sample_type, total_frames, &WavMetadata::default())
+        Self::with_metadata(
+            writer,
+            channels,
+            sample_rate,
+            sample_type,
+            total_frames,
+            &WavMetadata::default(),
+        )
     }
 
     /// Create a non-seekable WAV sink that writes `metadata` (LIST/INFO tags, cue points) after

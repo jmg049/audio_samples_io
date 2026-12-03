@@ -95,8 +95,16 @@ fn check_reads_back(bytes: &[u8], meta: &WavMetadata) {
         .info_metadata()
         .expect("LIST is INFO")
         .expect("INFO parses");
-    let cue_points = wav.cue().expect("cue parses").expect("cue present").cue_points().expect("cue points");
-    let read_meta = WavMetadata { info: Some(info), cue_points };
+    let cue_points = wav
+        .cue()
+        .expect("cue parses")
+        .expect("cue present")
+        .cue_points()
+        .expect("cue points");
+    let read_meta = WavMetadata {
+        info: Some(info),
+        cue_points,
+    };
     assert_eq!(&read_meta, meta);
 
     let read = <WavFile as AudioFileRead>::read::<u8>(&wav).expect("read audio");
@@ -160,5 +168,15 @@ fn sink_with_unknown_length_rejects_metadata() {
     assert!(result.is_err());
     assert!(buf.is_empty(), "nothing is written when the sink is refused");
     // Empty metadata with an unknown length is still accepted.
-    assert!(WavSink::with_metadata(&mut buf, 1, 8_000, ValidatedSampleType::U8, None, &WavMetadata::default()).is_ok());
+    assert!(
+        WavSink::with_metadata(
+            &mut buf,
+            1,
+            8_000,
+            ValidatedSampleType::U8,
+            None,
+            &WavMetadata::default()
+        )
+        .is_ok()
+    );
 }

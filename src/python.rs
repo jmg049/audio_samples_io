@@ -527,6 +527,16 @@ where
             let interleaved_vec = aiff_file.read::<T>()?.to_interleaved_vec();
             Ok((interleaved_vec, info))
         },
+        #[cfg(feature = "opus")]
+        FileType::Opus => {
+            use crate::opus::OpusFile;
+            use crate::traits::AudioFileRead;
+
+            let opus_file = OpusFile::open_with_options(path, OpenOptions::default())?;
+            let info = opus_file.base_info()?;
+            let interleaved_vec = opus_file.read::<T>()?.to_interleaved_vec();
+            Ok((interleaved_vec, info))
+        },
         other => Err(AudioIOError::unsupported_format(format!(
             "Unsupported file format: {:?}",
             other
@@ -818,6 +828,20 @@ mod tests {
                 std::fs::remove_file(&path).ok();
             }
         });
+    }
+
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "opus"))]
+    fn interleaved_reads_opus() {
+        let path = std::path::Path::new("resources/libopus_mono_48000.opus");
+        let expected = crate::read::<_, f32>(path)
+            .expect("read")
+            .to_interleaved_vec()
+            .into_vec();
+        let (samples, info) = read_interleaved_with_info::<_, f32>(path).expect("read");
+        assert_eq!(samples.into_vec(), expected);
+        assert_eq!(info.sample_rate.get(), 48_000);
+        assert_eq!(info.channels, 1);
     }
 
     /// A stereo 16-bit AIFF file at a temporary path, with its interleaved samples.
