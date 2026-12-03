@@ -33,6 +33,8 @@ All notable changes to this project will be documented in this file.
 - The NumPy tests are ignored by plain `cargo test`, with a reason that names `./numpy_tests.sh`. That script runs them against a Python that has NumPy. When NumPy is missing, they now fail. Before, they passed without checking anything.
 - `StreamedAudioWriter` is `#[non_exhaustive]`, as `StreamedAudioReader` is, so a `match` on it outside this crate needs a `_` arm. Later formats can then be added without breaking such code.
 - `read_frames_into` decodes into the buffer's own memory in every streamed reader (WAV, FLAC, AIFF and Opus), also when a read changes the buffer's length, such as the last short one. Repeated reads do not allocate, and a buffer shortened by a short read grows back without allocating. Memory is allocated only when the buffer grows past what it has held, or when its samples cannot be written in place (interleaved storage, or borrowed samples that would have to grow). This needs `AudioSamples::resize_frames` and `truncate_frames` from the next `audio_samples` release.
+- Library code has no `unwrap`, `expect` or `unreachable!`. WAV, AIFF and RF64 header fields are read with a bounds check that returns a `CorruptedData` error when the data ends early. A FLAC frame encoder given a channel count it was not built for returns `InvalidChannelCount`.
+- Clippy denies `unwrap_used`, `expect_used`, `panic`, `unreachable`, `todo` and `unimplemented` (set in `.cargo/config.toml`). `clippy.toml` allows unwrap, expect and panic in unit tests, and each file under `tests/` allows them with a file-level attribute.
 
 ## 0.4.0
 

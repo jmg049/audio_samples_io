@@ -35,9 +35,17 @@ rustflags = [
     "-W", "clippy::needless_return",
     "-W", "clippy::let_unit_value",
     "-W", "clippy::manual_map",
-    "-W", "clippy::unwrap_used",
-    "-W", "clippy::panic",
     "-W", "clippy::missing_safety_doc",
+
+    # No panics outside tests. clippy.toml allows unwrap, expect and panic in
+    # #[test] functions and #[cfg(test)] modules; files under tests/ allow them
+    # with a file-level attribute.
+    "-D", "clippy::unwrap_used",
+    "-D", "clippy::expect_used",
+    "-D", "clippy::panic",
+    "-D", "clippy::unreachable",
+    "-D", "clippy::todo",
+    "-D", "clippy::unimplemented",
 
     # Maintainability
     "-A", "clippy::too_many_arguments",

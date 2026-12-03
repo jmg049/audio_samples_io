@@ -21,6 +21,22 @@ use crate::wav::error::WavError;
 #[allow(clippy::result_large_err)]
 pub type AudioIOResult<T> = Result<T, AudioIOError>;
 
+/// Copies the `N` bytes that start at `at`. When the data ends first, returns a
+/// [`AudioIOError::CorruptedData`] error that names `what`.
+#[cfg(any(feature = "wav", feature = "aiff"))]
+pub(crate) fn bytes_at<const N: usize>(bytes: &[u8], at: usize, what: &str) -> AudioIOResult<[u8; N]> {
+    at.checked_add(N)
+        .and_then(|end| bytes.get(at..end))
+        .and_then(|slice| <[u8; N]>::try_from(slice).ok())
+        .ok_or_else(|| {
+            AudioIOError::corrupted_data(
+                format!("{what} runs past the end of the data"),
+                format!("Needs {N} bytes at offset {at}, data has {} bytes", bytes.len()),
+                ErrorPosition::new(at).with_description(what.to_string()),
+            )
+        })
+}
+
 /// Comprehensive error type for audio_samples_io operations
 #[derive(Debug, Error)]
 pub enum AudioIOError {
@@ -128,5 +144,24 @@ impl AudioIOError {
     /// Create an UnsupportedFormat error with a custom message
     pub fn unsupported_format(message: impl Into<String>) -> Self {
         AudioIOError::UnsupportedFormat(message.into())
+    }
+}
+
+#[cfg(all(test, any(feature = "wav", feature = "aiff")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_at_copies_bytes_in_range() {
+        let data = [1u8, 2, 3, 4, 5];
+        assert_eq!(bytes_at::<2>(&data, 3, "field").unwrap(), [4, 5]);
+    }
+
+    #[test]
+    fn bytes_at_reports_data_that_ends_early() {
+        let data = [1u8, 2, 3];
+        let err = bytes_at::<4>(&data, 1, "chunk size").unwrap_err();
+        assert!(matches!(err, AudioIOError::CorruptedData { position, .. } if position.offset == 1));
+        assert!(bytes_at::<4>(&data, usize::MAX, "chunk size").is_err());
     }
 }

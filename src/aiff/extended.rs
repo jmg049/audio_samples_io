@@ -36,8 +36,9 @@ pub fn encode_extended(value: f64) -> [u8; 10] {
 
 /// Decode an 80-bit extended float to `f64`.
 pub fn decode_extended(bytes: &[u8; 10]) -> f64 {
-    let exponent_field = u16::from_be_bytes([bytes[0], bytes[1]]);
-    let mantissa = u64::from_be_bytes(bytes[2..10].try_into().expect("8-byte slice"));
+    let [e0, e1, mantissa @ ..] = *bytes;
+    let exponent_field = u16::from_be_bytes([e0, e1]);
+    let mantissa = u64::from_be_bytes(mantissa);
 
     if mantissa == 0 && exponent_field & 0x7FFF == 0 {
         return 0.0;

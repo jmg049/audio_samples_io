@@ -20,7 +20,7 @@ use non_empty_slice::NonEmptyVec;
 
 use crate::{
     MAX_MMAP_SIZE,
-    error::{AudioIOError, AudioIOResult, ErrorPosition},
+    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
     traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioFileWrite, AudioInfoMarker},
     types::{
         AudioDataSource, BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType, WriteOptions, channel_frame_view,
@@ -97,14 +97,9 @@ impl<'a> WavFile<'a> {
         Some(self.file_path.as_path())
     }
 
-    /// Get the FMT chunk
-    ///
-    /// # Panics
-    ///
-    /// This function will panic if the FMT chunk is not valid.
-    /// However, this should never happen as it will have been validated during file opening.
+    /// Get the FMT chunk, which was validated when the file was opened.
     pub fn fmt_chunk(&self) -> FmtChunk<'_> {
-        FmtChunk::from_bytes(self.fmt_bytes()).expect("fmt chunk validated during open")
+        FmtChunk::from_accepted_bytes(self.fmt_bytes())
     }
 
     /// Get the DATA chunk
@@ -336,7 +331,7 @@ impl<'a> AudioFile for WavFile<'a> {
         // variants of RIFF (EBU Tech 3306 / ITU-R BS.2088): same layout, but the
         // 32-bit size fields hold 0xFFFFFFFF and the true sizes live in a `ds64`
         // chunk that must directly follow the WAVE identifier.
-        let riff = ChunkID::new(bytes[0..4].try_into().expect("Guaranteed to be at least 12 bytes now"));
+        let riff = ChunkID::new(&bytes_at(bytes, 0, "RIFF header")?);
         let is_rf64 = riff == RF64_CHUNK || riff == BW64_CHUNK;
 
         if riff != RIFF_CHUNK && !is_rf64 {
@@ -347,10 +342,9 @@ impl<'a> AudioFile for WavFile<'a> {
             ));
         }
 
-        let declared_file_size_32 =
-            u32::from_le_bytes(bytes[4..8].try_into().expect("Guaranteed to be at least 12 bytes now"));
+        let declared_file_size_32 = u32::from_le_bytes(bytes_at(bytes, 4, "RIFF size")?);
 
-        let wave = ChunkID::new(bytes[8..12].try_into().expect("Guaranteed to be at least 12 bytes now"));
+        let wave = ChunkID::new(&bytes_at(bytes, 8, "WAVE identifier")?);
 
         if wave != WAVE_CHUNK {
             return Err(AudioIOError::corrupted_data(
@@ -362,14 +356,14 @@ impl<'a> AudioFile for WavFile<'a> {
 
         // RF64/BW64: the mandatory ds64 chunk is the first chunk after WAVE.
         let ds64 = if is_rf64 {
-            if bytes.len() < 20 || ChunkID::new(bytes[12..16].try_into().expect("4-byte slice")) != DS64_CHUNK {
+            if bytes.len() < 20 || ChunkID::new(&bytes_at(bytes, 12, "ds64 chunk id")?) != DS64_CHUNK {
                 return Err(AudioIOError::corrupted_data(
                     "RF64/BW64 file is missing the mandatory ds64 chunk",
                     "The first chunk after WAVE must be ds64",
                     ErrorPosition::new(12).with_description("ds64 chunk header"),
                 ));
             }
-            let ds64_size = u32::from_le_bytes(bytes[16..20].try_into().expect("4-byte slice")) as usize;
+            let ds64_size = u32::from_le_bytes(bytes_at(bytes, 16, "ds64 chunk size")?) as usize;
             let end = (20 + ds64_size).min(bytes.len());
             Some(Ds64::from_bytes(&bytes[20..end])?)
         } else {
@@ -498,8 +492,7 @@ impl<'a> AudioFile for WavFile<'a> {
             let data_chunk = DataChunk::from_bytes(&bytes[data_range.clone()]);
             if is_adpcm {
                 // ADPCM expands a variable number of samples per block.
-                let fmt_chunk =
-                    FmtChunk::from_bytes(&bytes[fmt_range.clone()]).expect("fmt chunk validated during open");
+                let fmt_chunk = FmtChunk::from_bytes(&bytes[fmt_range.clone()])?;
                 crate::wav::adpcm::decoded_sample_count(&fmt_chunk, data_chunk.len())
             } else if companding.is_some() {
                 // Companded data is one byte per (decoded) sample.
@@ -593,12 +586,8 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
             Ok(_) => {},
         }
         let id = &chunk_hdr[0..4];
-        let size = u32::from_le_bytes(match chunk_hdr[4..8].try_into() {
-            Ok(b) => b,
-            Err(_) => {
-                unreachable!("chunk header is 8 bytes long, 4..8 is a 4-byte slice, try_into will always succeed")
-            },
-        }) as usize;
+        let [_, _, _, _, size_bytes @ ..] = chunk_hdr;
+        let size = u32::from_le_bytes(size_bytes) as usize;
         let padded = size + (size & 1); // RIFF chunks are padded to even sizes
 
         if id == b"fmt " {
@@ -635,7 +624,7 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
                 ));
             }
             reader.read_exact(&mut ds64_buf).map_err(AudioIOError::from)?;
-            ds64_data_size = Some(u64::from_le_bytes(ds64_buf[8..16].try_into().expect("8-byte slice")));
+            ds64_data_size = Some(u64::from_le_bytes(bytes_at(&ds64_buf, 8, "ds64 data size")?));
             let remaining = padded - ds64_buf.len();
             reader
                 .seek(SeekFrom::Current(remaining as i64))
@@ -1530,6 +1519,7 @@ impl Display for WavFile<'_> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unreachable, reason = "tests may panic on a failed check")]
 mod wav_tests {
     use audio_samples::sample_rate;
     use non_empty_slice::NonEmptySlice;

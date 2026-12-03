@@ -1,5 +1,12 @@
 #![cfg(all(feature = "wav", feature = "flac"))]
 //! Whole-file reads and writes: overwriting, and transfers large enough to use several threads.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::path::PathBuf;
 

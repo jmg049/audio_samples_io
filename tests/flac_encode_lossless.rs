@@ -1,6 +1,13 @@
 #![cfg(feature = "flac")]
 //! Encoded streams decode to the input, through this crate's decoder and the reference `flac`
 //! tool when it is installed.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::io::{Cursor, Write};
 use std::process::{Command, Stdio};

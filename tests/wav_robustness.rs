@@ -5,6 +5,13 @@
 //! placeholders, ragged data chunks, companded/ADPCM encodings — and round-trips for the
 //! metadata, header-builder and sink write APIs.
 #![cfg(feature = "wav")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use audio_samples_io::traits::{AudioFile, AudioFileRead};
 use audio_samples_io::{OpenOptions, WavFile};

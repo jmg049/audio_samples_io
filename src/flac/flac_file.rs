@@ -1030,6 +1030,7 @@ impl Display for FlacFile<'_> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unreachable, reason = "tests may panic on a failed check")]
 mod tests {
     use std::fs;
     use std::time::Duration as StdDuration;

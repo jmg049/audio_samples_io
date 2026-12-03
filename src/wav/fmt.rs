@@ -50,6 +50,19 @@ impl<'a> FmtChunk<'a> {
         }
     }
 
+    /// Wraps bytes that [`FmtChunk::from_bytes`] has already accepted, so it cannot fail.
+    /// Exactly 16 bytes give `Base`, exactly 40 give `Extensible`, any other length gives
+    /// `Extended`.
+    pub(crate) fn from_accepted_bytes(bytes: &'a [u8]) -> Self {
+        if let Ok(base) = <&[u8; 16]>::try_from(bytes) {
+            FmtChunk::Base(base)
+        } else if let Ok(extensible) = <&[u8; 40]>::try_from(bytes) {
+            FmtChunk::Extensible(extensible)
+        } else {
+            FmtChunk::Extended(bytes)
+        }
+    }
+
     /// Constructor that also runs consistency validation.
     pub fn from_bytes_validated(bytes: &'a [u8]) -> Result<Self, WavError> {
         let fmt_chunk = Self::from_bytes(bytes)?;
@@ -184,19 +197,11 @@ impl<'a> FmtChunk<'a> {
     /// # Returns
     ///
     /// Some(&[u8; 24]) if extensible, None if base FMT chunk
-    ///
-    /// # Panics
-    ///
-    /// This function will never panic provided the FmtChunk enum is constructed via ``from_bytes``
     pub fn extended_bytes(&'a self) -> Option<&'a [u8; 24]> {
         match self {
             FmtChunk::Base(_) | FmtChunk::Extended(_) => None,
-            FmtChunk::Extensible(bytes) => {
-                let b: &[u8; 24] = bytes[16..40]
-                    .try_into()
-                    .expect("Guaranteed by enum variant and constructor");
-                Some(b)
-            },
+            // The last 24 of the 40 bytes are the extension.
+            FmtChunk::Extensible(bytes) => bytes.last_chunk::<24>(),
         }
     }
 

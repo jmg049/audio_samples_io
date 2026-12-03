@@ -1,3 +1,10 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 /// WAV write tests — two layers:
 ///   1. this crate → hound: files written here are read back by hound, a dev-dependency,
 ///      and checked for exact values.

@@ -1,3 +1,10 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 /// WAV read tests — two layers:
 ///   1. hound → this crate: hound, a dev-dependency, writes known-value fixtures, which are
 ///      read here and checked for exact values.

@@ -94,7 +94,7 @@ where
     f64: ConvertTo<T> + ConvertFrom<T>,
 {
     let audio = generate_audio::<T>(sample_rate, channels)?;
-    let path = flac_asset_path::<T>(sample_rate, channels);
+    let path = flac_asset_path::<T>(sample_rate, channels)?;
     let file = fs::File::create(&path)?;
     write_flac(file, &audio, CompressionLevel::DEFAULT)?;
     let bytes = fs::metadata(&path)?.len();
@@ -110,14 +110,20 @@ fn bench_audio_samples_io_read<T>(
 {
     let bench_id = BenchmarkId::new(format!("audio-{}", T::LABEL), case_label.to_string());
     let path = scenario.path.clone();
+    // Read once first, so a failing case is skipped instead of timed.
+    if let Err(e) = FlacFile::open_with_options(&path, OpenOptions::default()).and_then(|f| f.read::<T>().map(drop)) {
+        eprintln!("cannot read {}: {e}; skipping {case_label}", path.display());
+        return;
+    }
 
     group.throughput(Throughput::Bytes(scenario.bytes));
     group.bench_function(bench_id, move |b| {
         b.iter_batched(
-            || FlacFile::open_with_options(&path, OpenOptions::default()).expect("open flac"),
+            || FlacFile::open_with_options(&path, OpenOptions::default()),
             |flac_file| {
-                let samples = flac_file.read::<T>().expect("read flac");
-                black_box(samples);
+                if let Ok(file) = flac_file {
+                    let _ = black_box(file.read::<T>());
+                }
             },
             BatchSize::SmallInput,
         );
@@ -131,41 +137,47 @@ fn bench_symphonia_read(
 ) {
     let bench_id = BenchmarkId::new("symphonia-i32", case_label.to_string());
     let path = scenario.path.clone();
+    // Decode once first, so a failing case is skipped instead of timed.
+    if let Err(e) = symphonia_decode(std::fs::File::open(&path)) {
+        eprintln!("symphonia cannot decode {}: {e}; skipping {case_label}", path.display());
+        return;
+    }
 
     group.throughput(Throughput::Bytes(scenario.bytes));
     group.bench_function(bench_id, move |b| {
         b.iter_batched(
-            || std::fs::File::open(&path).expect("open flac"),
-            |file| {
-                let mss = MediaSourceStream::new(Box::new(file), Default::default());
-                let mut hint = Hint::new();
-                hint.with_extension("flac");
-                let mut format = symphonia::default::get_probe()
-                    .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-                    .expect("probe flac");
-                let track = format.default_track(TrackType::Audio).expect("track");
-                let track_id = track.id;
-                let params = track
-                    .codec_params
-                    .as_ref()
-                    .and_then(|p| p.audio())
-                    .expect("audio codec params")
-                    .clone();
-                let mut decoder = symphonia::default::get_codecs()
-                    .make_audio_decoder(&params, &AudioDecoderOptions::default())
-                    .expect("make decoder");
-                loop {
-                    let packet = match format.next_packet() {
-                        Ok(Some(p)) if p.track_id == track_id => p,
-                        Ok(Some(_)) => continue,
-                        Ok(None) | Err(_) => break,
-                    };
-                    black_box(decoder.decode(&packet).expect("decode"));
-                }
-            },
+            || std::fs::File::open(&path),
+            |file| black_box(symphonia_decode(file)),
             BatchSize::SmallInput,
         );
     });
+}
+
+/// Decodes every packet of the file's audio track with Symphonia.
+fn symphonia_decode(file: std::io::Result<std::fs::File>) -> Result<(), Box<dyn std::error::Error>> {
+    let mss = MediaSourceStream::new(Box::new(file?), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("flac");
+    let mut format =
+        symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?;
+    let track = format.default_track(TrackType::Audio).ok_or("no audio track")?;
+    let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or("no audio codec parameters")?
+        .clone();
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) if p.track_id == track_id => p,
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => break,
+        };
+        black_box(decoder.decode(&packet)?);
+    }
+    Ok(())
 }
 
 fn bench_audio_samples_io_write<T>(
@@ -184,9 +196,7 @@ fn bench_audio_samples_io_write<T>(
         let samples = Arc::clone(&audio);
         b.iter_batched(
             || Cursor::new(Vec::with_capacity(capacity)),
-            move |writer| {
-                write_flac(writer, samples.as_ref(), CompressionLevel::DEFAULT).expect("write flac");
-            },
+            move |writer| black_box(write_flac(writer, samples.as_ref(), CompressionLevel::DEFAULT)),
             BatchSize::SmallInput,
         );
     });
@@ -206,7 +216,9 @@ where
         let arr = mono.into_array1().ok_or("generated tone should be mono")?;
         let len = arr.len();
         if let Some(expected) = frames_per_channel {
-            assert_eq!(len, expected, "generator length mismatch");
+            if len != expected {
+                return Err(format!("generator length mismatch: {len} frames, expected {expected}").into());
+            }
         } else {
             frames_per_channel = Some(len);
             planar.reserve(len * channels);
@@ -245,16 +257,16 @@ where
     Ok(signal)
 }
 
-fn flac_asset_path<T: AudioSample>(sample_rate: u32, channels: usize) -> PathBuf {
-    let mut dir = flac_assets_dir();
+fn flac_asset_path<T: AudioSample>(sample_rate: u32, channels: usize) -> std::io::Result<PathBuf> {
+    let mut dir = flac_assets_dir()?;
     dir.push(format!("{}_{}hz_{}ch.flac", T::LABEL, sample_rate, channels));
-    dir
+    Ok(dir)
 }
 
-fn flac_assets_dir() -> PathBuf {
+fn flac_assets_dir() -> std::io::Result<PathBuf> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ASSET_DIR);
-    fs::create_dir_all(&dir).expect("Failed to create asset directory");
-    dir
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 fn case_label(sample_rate: u32, channels: usize) -> String {

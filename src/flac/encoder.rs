@@ -320,7 +320,10 @@ impl FrameEncoder {
             let (mid, side) = (self.mid.as_slice(), self.side.as_slice());
             let width = bits_per_sample;
             let [slot_left, slot_right, slot_mid, slot_side] = self.slots.as_mut_slice() else {
-                unreachable!("stereo encoders hold four slots");
+                // The encoder was built for a different channel count.
+                return Err(FlacError::InvalidChannelCount {
+                    channels: u8::try_from(channels.len()).unwrap_or(u8::MAX),
+                });
             };
             match config.stereo {
                 StereoSearch::Full => {

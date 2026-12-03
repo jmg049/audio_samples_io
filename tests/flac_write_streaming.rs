@@ -6,6 +6,13 @@
 //! are checked in `tests/flac_encode_lossless.rs`.
 
 #![cfg(feature = "flac")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::io::Cursor;
 use std::time::Duration;

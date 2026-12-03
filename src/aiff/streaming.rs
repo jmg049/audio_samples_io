@@ -23,21 +23,13 @@ use audio_samples::{AudioSamples, traits::StandardSample};
 
 use crate::{
     ReadSeek,
-    aiff::aiff_file::{AiffFileInfo, SoundEncoding, decode_sample_be, resolve_encoding},
+    aiff::aiff_file::{AiffFileInfo, SoundEncoding, be_u16, be_u32, decode_sample_be, resolve_encoding},
     aiff::extended::decode_extended,
-    error::{AudioIOError, AudioIOResult, ErrorPosition},
+    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
     fastio::{extend_header, read_whole_frames},
     traits::{AudioFileMetadata, AudioInfoMarker, AudioStreamRead, AudioStreamReader},
     types::{BaseAudioInfo, FileType, ValidatedSampleType},
 };
-
-fn be_u32(bytes: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes(bytes[at..at + 4].try_into().expect("4-byte slice"))
-}
-
-fn be_u16(bytes: &[u8], at: usize) -> u16 {
-    u16::from_be_bytes(bytes[at..at + 2].try_into().expect("2-byte slice"))
-}
 
 /// A streaming AIFF/AIFF-C reader that reads sound data on-demand.
 ///
@@ -60,14 +52,14 @@ fn be_u16(bytes: &[u8], at: usize) -> u16 {
 /// let file = BufReader::new(File::open("audio.aiff")?);
 /// let mut streamed = StreamedAiffFile::new(file)?;
 ///
-/// let channels = NonZeroU32::new(streamed.num_channels() as u32).unwrap();
-/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).unwrap();
+/// let channels = NonZeroU32::new(streamed.num_channels() as u32).ok_or("no channels")?;
+/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).ok_or("sample rate is 0")?;
 /// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(1024), sample_rate);
 /// while streamed.remaining_frames() > 0 {
 ///     let frames_read = streamed.read_frames_into(&mut buffer, nzu!(1024))?;
 ///     // Process buffer...
 /// }
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
 pub struct StreamedAiffFile<R> {
@@ -134,7 +126,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
             ErrorPosition::new(0).with_description("FORM header at file start"),
         ));
     }
-    let form_type: [u8; 4] = header_buf[8..12].try_into().expect("4-byte slice");
+    let form_type: [u8; 4] = bytes_at(&header_buf, 8, "FORM type")?;
     let is_aifc = &form_type == b"AIFC";
     if &form_type != b"AIFF" && !is_aifc {
         return Err(AudioIOError::corrupted_data(
@@ -155,8 +147,8 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
             break; // no more chunks
         }
 
-        let id: [u8; 4] = header_buf[offset..offset + 4].try_into().expect("4-byte slice");
-        let declared = be_u32(&header_buf, offset + 4) as usize;
+        let id: [u8; 4] = bytes_at(&header_buf, offset, "chunk id")?;
+        let declared = be_u32(&header_buf, offset + 4, "chunk size")? as usize;
         let body_start = offset + 8;
         available_chunks.push(id);
 
@@ -177,17 +169,13 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
                     ErrorPosition::new(body_start).with_description("COMM chunk body"),
                 ));
             }
-            let channels = be_u16(&header_buf, body_start);
-            let num_frames = be_u32(&header_buf, body_start + 2) as usize;
-            let bits = be_u16(&header_buf, body_start + 6);
-            let rate_bytes: [u8; 10] = header_buf[body_start + 8..body_start + 18]
-                .try_into()
-                .expect("10-byte slice");
+            let channels = be_u16(&header_buf, body_start, "COMM channel count")?;
+            let num_frames = be_u32(&header_buf, body_start + 2, "COMM frame count")? as usize;
+            let bits = be_u16(&header_buf, body_start + 6, "COMM sample size")?;
+            let rate_bytes: [u8; 10] = bytes_at(&header_buf, body_start + 8, "COMM sample rate")?;
             let rate = decode_extended(&rate_bytes);
             let compression: [u8; 4] = if is_aifc && declared >= 22 {
-                header_buf[body_start + 18..body_start + 22]
-                    .try_into()
-                    .expect("4-byte slice")
+                bytes_at(&header_buf, body_start + 18, "COMM compression type")?
             } else {
                 *b"NONE"
             };
@@ -209,7 +197,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
                 ));
             }
             // SSND body: offset (u32) + blockSize (u32) + sound data.
-            let data_offset = be_u32(&header_buf, body_start) as usize;
+            let data_offset = be_u32(&header_buf, body_start, "SSND offset")? as usize;
             let sound_start = ssnd_header_end.saturating_add(data_offset);
             sound_data_offset = Some(sound_start as u64);
             // A source that cannot seek reaches the samples by reading up to them. If it ends

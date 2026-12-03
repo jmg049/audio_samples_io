@@ -1,6 +1,13 @@
 //! `StreamedAiffWriter`: block-by-block AIFF writes.
 
 #![cfg(feature = "aiff")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::io::Cursor;
 

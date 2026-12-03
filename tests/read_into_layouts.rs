@@ -3,6 +3,13 @@
 //! differs from the file's is an error that leaves the buffer and the stream unchanged.
 
 #![cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};

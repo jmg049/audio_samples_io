@@ -25,7 +25,7 @@ use std::time::Duration;
 use audio_samples::{AudioSamples, I24, traits::StandardSample};
 
 use crate::aiff::extended::{decode_extended, encode_extended};
-use crate::error::{AudioIOError, AudioIOResult, ErrorPosition};
+use crate::error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at};
 use crate::traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioInfoMarker};
 use crate::types::{AudioDataSource, BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType};
 
@@ -93,11 +93,20 @@ where
             ValidatedSampleType::I32 => {
                 T::convert_from(i32::from_be_bytes([sample[0], sample[1], sample[2], sample[3]]))
             },
-            _ => unreachable!("PCM encoding never maps to float sample types"),
+            // `resolve_encoding` pairs PCM only with integer types; a float type here
+            // reads the bytes as a big-endian float of that width.
+            ValidatedSampleType::F32 => {
+                T::convert_from(f32::from_be_bytes([sample[0], sample[1], sample[2], sample[3]]))
+            },
+            ValidatedSampleType::F64 => T::convert_from(f64::from_be_bytes([
+                sample[0], sample[1], sample[2], sample[3], sample[4], sample[5], sample[6], sample[7],
+            ])),
         },
         SoundEncoding::PcmLittleEndian => T::convert_from(i16::from_le_bytes([sample[0], sample[1]])),
         SoundEncoding::Float32 => T::convert_from(f32::from_be_bytes([sample[0], sample[1], sample[2], sample[3]])),
-        SoundEncoding::Float64 => T::convert_from(f64::from_be_bytes(sample.try_into().expect("8-byte slice"))),
+        SoundEncoding::Float64 => T::convert_from(f64::from_be_bytes([
+            sample[0], sample[1], sample[2], sample[3], sample[4], sample[5], sample[6], sample[7],
+        ])),
     }
 }
 
@@ -132,12 +141,12 @@ pub struct AiffFile<'a> {
     sound_range: std::ops::Range<usize>,
 }
 
-fn be_u32(bytes: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes(bytes[at..at + 4].try_into().expect("4-byte slice"))
+pub(crate) fn be_u32(bytes: &[u8], at: usize, what: &str) -> AudioIOResult<u32> {
+    bytes_at(bytes, at, what).map(u32::from_be_bytes)
 }
 
-fn be_u16(bytes: &[u8], at: usize) -> u16 {
-    u16::from_be_bytes(bytes[at..at + 2].try_into().expect("2-byte slice"))
+pub(crate) fn be_u16(bytes: &[u8], at: usize, what: &str) -> AudioIOResult<u16> {
+    bytes_at(bytes, at, what).map(u16::from_be_bytes)
 }
 
 impl<'a> AiffFile<'a> {
@@ -158,7 +167,7 @@ impl<'a> AiffFile<'a> {
                 ErrorPosition::new(0).with_description("FORM header at file start"),
             ));
         }
-        let form_type: [u8; 4] = bytes[8..12].try_into().expect("4-byte slice");
+        let form_type: [u8; 4] = bytes_at(bytes, 8, "FORM type")?;
         let is_aifc = &form_type == b"AIFC";
         if &form_type != b"AIFF" && !is_aifc {
             return Err(AudioIOError::corrupted_data(
@@ -174,8 +183,8 @@ impl<'a> AiffFile<'a> {
 
         let mut offset = 12;
         while offset + 8 <= bytes.len() {
-            let id: [u8; 4] = bytes[offset..offset + 4].try_into().expect("4-byte slice");
-            let declared = be_u32(bytes, offset + 4) as usize;
+            let id: [u8; 4] = bytes_at(bytes, offset, "chunk id")?;
+            let declared = be_u32(bytes, offset + 4, "chunk size")? as usize;
             let body_start = offset + 8;
             // Tolerate over-declared sizes on the final chunk, mirroring the WAV reader.
             let size = declared.min(bytes.len() - body_start);
@@ -190,17 +199,13 @@ impl<'a> AiffFile<'a> {
                             ErrorPosition::new(body_start).with_description("COMM chunk body"),
                         ));
                     }
-                    let channels = be_u16(bytes, body_start);
-                    let num_frames = be_u32(bytes, body_start + 2) as usize;
-                    let bits = be_u16(bytes, body_start + 6);
-                    let rate_bytes: [u8; 10] = bytes[body_start + 8..body_start + 18]
-                        .try_into()
-                        .expect("10-byte slice");
+                    let channels = be_u16(bytes, body_start, "COMM channel count")?;
+                    let num_frames = be_u32(bytes, body_start + 2, "COMM frame count")? as usize;
+                    let bits = be_u16(bytes, body_start + 6, "COMM sample size")?;
+                    let rate_bytes: [u8; 10] = bytes_at(bytes, body_start + 8, "COMM sample rate")?;
                     let rate = decode_extended(&rate_bytes);
                     let compression: [u8; 4] = if is_aifc && size >= 22 {
-                        bytes[body_start + 18..body_start + 22]
-                            .try_into()
-                            .expect("4-byte slice")
+                        bytes_at(bytes, body_start + 18, "COMM compression type")?
                     } else {
                         *b"NONE"
                     };
@@ -215,7 +220,7 @@ impl<'a> AiffFile<'a> {
                         ));
                     }
                     // SSND body: offset (u32) + blockSize (u32) + sound data.
-                    let data_offset = be_u32(bytes, body_start) as usize;
+                    let data_offset = be_u32(bytes, body_start, "SSND offset")? as usize;
                     let sound_start = body_start + 8 + data_offset;
                     let sound_end = (body_start + size).min(bytes.len());
                     if sound_start > sound_end {

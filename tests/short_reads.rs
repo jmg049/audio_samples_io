@@ -1,6 +1,13 @@
 //! Streamed readers over sources that return fewer bytes than asked, are interrupted, or fail.
 
 #![cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::num::{NonZeroU32, NonZeroUsize};

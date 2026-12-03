@@ -382,7 +382,7 @@ pub fn fixed_predictor_residual(samples: &[i32], order: usize) -> Result<Vec<i32
                 }
             }
         },
-        _ => unreachable!(),
+        _ => return Err(FlacError::InvalidFixedOrder { order: order as u8 }),
     }
 
     unsafe {
@@ -451,7 +451,7 @@ pub fn fixed_predictor_restore(warmup: &[i32], residuals: &[i32], order: usize) 
                 samples.push((p + r as i64) as i32);
             }
         },
-        _ => unreachable!("fixed predictor order > 4 should have been caught above"),
+        _ => return Err(FlacError::InvalidFixedOrder { order: order as u8 }),
     }
 
     Ok(samples)
@@ -532,7 +532,7 @@ pub(crate) fn fixed_predictor_restore_into(
                 s3 = s4;
             }
         },
-        _ => unreachable!(),
+        _ => return Err(FlacError::InvalidFixedOrder { order: order as u8 }),
     }
     Ok(())
 }

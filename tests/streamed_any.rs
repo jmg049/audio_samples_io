@@ -1,6 +1,13 @@
 //! `open_streamed_any` and `StreamedAudioReader`: one streamed reader for WAV, FLAC and AIFF.
 
 #![cfg(all(feature = "wav", feature = "flac", feature = "aiff"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::num::NonZeroU32;
 

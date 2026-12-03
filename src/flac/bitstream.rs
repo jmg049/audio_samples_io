@@ -94,15 +94,11 @@ impl<'a> BitReader<'a> {
     /// rather than byte by byte.
     #[inline(always)]
     fn refill(&mut self) {
-        if self.byte_pos + 8 <= self.data.len() {
+        if let Some(next8) = self.data.get(self.byte_pos..).and_then(|rest| rest.first_chunk::<8>()) {
             // How many bytes we need to bring buf_bits above 56.
             let to_load = ((64 - self.buf_bits) / 8) as usize; // 1–8
             // Load 8 bytes as a single u64 (single cache-line read).
-            let word = u64::from_be_bytes(
-                self.data[self.byte_pos..self.byte_pos + 8]
-                    .try_into()
-                    .expect("slice length checked above"),
-            );
+            let word = u64::from_be_bytes(*next8);
             // Keep only the top `to_load * 8` bits of word; mask the rest to zero
             // so phantom stream bytes don't corrupt the buffer.
             let keep_bits = to_load * 8;

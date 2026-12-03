@@ -2,6 +2,13 @@
 //! actually in the file, not on what the extension claims.
 
 #![cfg(all(feature = "wav", feature = "flac"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::time::Duration;
 

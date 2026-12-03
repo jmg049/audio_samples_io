@@ -1,6 +1,13 @@
 //! `write_as` and `write_flac_file_as` give the file that converting first and then writing gives.
 
 #![cfg(all(feature = "wav", feature = "flac"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::num::NonZeroUsize;
 

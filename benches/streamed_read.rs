@@ -35,15 +35,18 @@ struct Asset {
     bytes: Vec<u8>,
 }
 
-fn signal() -> AudioSamples<'static, f32> {
+type BenchResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn signal() -> BenchResult<AudioSamples<'static, f32>> {
     let data: Vec<f32> = (0..2 * FRAMES).map(|i| ((i as f32) * 0.000_37).sin() * 0.5).collect();
-    let data = ndarray::Array2::from_shape_vec((2, FRAMES), data).expect("shape");
-    AudioSamples::new_multi_channel(data, NonZeroU32::new(SAMPLE_RATE).expect("rate")).expect("audio")
+    let data = ndarray::Array2::from_shape_vec((2, FRAMES), data)?;
+    let rate = NonZeroU32::new(SAMPLE_RATE).ok_or("sample rate is 0")?;
+    Ok(AudioSamples::new_multi_channel(data, rate)?)
 }
 
-fn assets() -> Vec<Asset> {
-    std::fs::create_dir_all(ASSET_DIR).expect("asset dir");
-    let audio = signal();
+fn assets() -> BenchResult<Vec<Asset>> {
+    std::fs::create_dir_all(ASSET_DIR)?;
+    let audio = signal()?;
     let audio_i16 = audio.to_format::<i16>();
     let mut out = Vec::new();
     let mut cases = vec![
@@ -58,73 +61,69 @@ fn assets() -> Vec<Asset> {
     for (label, ext, is_float) in cases {
         let path = Path::new(ASSET_DIR).join(format!("streamed_{label}.{ext}"));
         if is_float {
-            write(&path, &audio).expect("write asset");
+            write(&path, &audio)?;
         } else {
-            write(&path, &audio_i16).expect("write asset");
+            write(&path, &audio_i16)?;
         }
-        let bytes = std::fs::read(&path).expect("read asset");
+        let bytes = std::fs::read(&path)?;
         out.push(Asset { label, path, bytes });
     }
-    out
+    Ok(out)
 }
 
 /// Read the whole stream `chunk` frames at a time; returns the frames read.
-fn drain<S: AudioStreamRead>(stream: &mut S, chunk: NonZeroUsize) -> usize {
-    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(stream)).expect("rate");
+fn drain<S: AudioStreamRead>(stream: &mut S, chunk: NonZeroUsize) -> BenchResult<usize> {
+    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(stream)).ok_or("sample rate is 0")?;
     let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(2), chunk, rate);
     let mut total = 0;
     loop {
-        let n = stream.read_frames_into(&mut buffer, chunk).expect("read");
+        let n = stream.read_frames_into(&mut buffer, chunk)?;
         if n == 0 {
             break;
         }
         black_box(&buffer);
         total += n;
     }
-    assert_eq!(total, FRAMES);
-    total
+    if total != FRAMES {
+        return Err(format!("read {total} frames, expected {FRAMES}").into());
+    }
+    Ok(total)
 }
 
-fn read_path(asset: &Asset, chunk: NonZeroUsize) -> usize {
+fn read_path(asset: &Asset, chunk: NonZeroUsize) -> BenchResult<usize> {
     match asset.path.extension().and_then(|e| e.to_str()) {
-        Some("wav") => drain(&mut open_streamed(&asset.path).expect("open"), chunk),
-        Some("flac") => drain(&mut open_streamed_flac(&asset.path).expect("open"), chunk),
+        Some("wav") => drain(&mut open_streamed(&asset.path)?, chunk),
+        Some("flac") => drain(&mut open_streamed_flac(&asset.path)?, chunk),
         #[cfg(feature = "opus")]
-        Some("opus") => drain(
-            &mut audio_samples_io::open_streamed_opus(&asset.path).expect("open"),
-            chunk,
-        ),
+        Some("opus") => drain(&mut audio_samples_io::open_streamed_opus(&asset.path)?, chunk),
         _ => {
-            let reader = BufReader::new(File::open(&asset.path).expect("open"));
-            drain(
-                &mut StreamedAiffFile::new_with_path(reader, asset.path.clone()).expect("open"),
-                chunk,
-            )
+            let reader = BufReader::new(File::open(&asset.path)?);
+            drain(&mut StreamedAiffFile::new_with_path(reader, asset.path.clone())?, chunk)
         },
     }
 }
 
-fn read_memory(asset: &Asset, chunk: NonZeroUsize) -> usize {
+fn read_memory(asset: &Asset, chunk: NonZeroUsize) -> BenchResult<usize> {
     let cursor = Cursor::new(asset.bytes.as_slice());
     match asset.path.extension().and_then(|e| e.to_str()) {
-        Some("wav") => drain(&mut StreamedWavFile::new(cursor).expect("open"), chunk),
-        Some("flac") => drain(
-            &mut audio_samples_io::flac::StreamedFlacFile::new(cursor).expect("open"),
-            chunk,
-        ),
+        Some("wav") => drain(&mut StreamedWavFile::new(cursor)?, chunk),
+        Some("flac") => drain(&mut audio_samples_io::flac::StreamedFlacFile::new(cursor)?, chunk),
         #[cfg(feature = "opus")]
-        Some("opus") => drain(
-            &mut audio_samples_io::StreamedOpusFile::new(cursor).expect("open"),
-            chunk,
-        ),
-        _ => drain(&mut StreamedAiffFile::new(cursor).expect("open"), chunk),
+        Some("opus") => drain(&mut audio_samples_io::StreamedOpusFile::new(cursor)?, chunk),
+        _ => drain(&mut StreamedAiffFile::new(cursor)?, chunk),
     }
 }
 
 fn bench_streamed_read(c: &mut Criterion) {
-    let assets = assets();
+    let assets = match assets() {
+        Ok(assets) => assets,
+        Err(e) => {
+            eprintln!("cannot make the test files: {e}; skipping streamed_read");
+            return;
+        },
+    };
     for (source, read) in [
-        ("path", read_path as fn(&Asset, NonZeroUsize) -> usize),
+        ("path", read_path as fn(&Asset, NonZeroUsize) -> BenchResult<usize>),
         ("memory", read_memory),
     ] {
         let mut group = c.benchmark_group(format!("streamed_read_{source}"));
@@ -134,9 +133,16 @@ fn bench_streamed_read(c: &mut Criterion) {
         for asset in &assets {
             group.throughput(Throughput::Elements(FRAMES as u64));
             for &chunk in CHUNK_FRAMES {
-                let n = NonZeroUsize::new(chunk).expect("chunk");
+                let Some(n) = NonZeroUsize::new(chunk) else {
+                    continue;
+                };
+                // Read once first, so a failing case is skipped instead of timed.
+                if let Err(e) = read(asset, n) {
+                    eprintln!("cannot read {} ({source}, {chunk} frames): {e}; skipping", asset.label);
+                    continue;
+                }
                 group.bench_with_input(BenchmarkId::new(asset.label, chunk), &n, |b, &n| {
-                    b.iter(|| read(asset, n));
+                    b.iter(|| black_box(read(asset, n)));
                 });
             }
         }

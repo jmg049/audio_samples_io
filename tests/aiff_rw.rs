@@ -1,6 +1,13 @@
 //! AIFF/AIFF-C read + write round-trips.
 
 #![cfg(feature = "aiff")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::io::Write;
 use std::time::Duration;

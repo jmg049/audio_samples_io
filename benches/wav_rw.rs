@@ -146,7 +146,7 @@ where
     f64: ConvertTo<T> + ConvertFrom<T>,
 {
     let audio = generate_audio::<T>(sample_rate, channels)?;
-    let path = asset_path::<T>(sample_rate, channels);
+    let path = asset_path::<T>(sample_rate, channels)?;
     audio_samples_io::write(&path, &audio)?;
     let bytes = fs::metadata(&path)?.len();
     Ok(ReadScenario { path, bytes })
@@ -161,14 +161,20 @@ fn bench_audio_samples_io_read<T>(
 {
     let bench_id = BenchmarkId::new(format!("audio-{}", T::LABEL), case_label.to_string());
     let path = scenario.path.clone();
+    // Read once first, so a failing case is skipped instead of timed.
+    if let Err(e) = WavFile::open_with_options(&path, OpenOptions::default()).and_then(|f| f.read::<T>().map(drop)) {
+        eprintln!("cannot read {}: {e}; skipping {case_label}", path.display());
+        return;
+    }
 
     group.throughput(Throughput::Bytes(scenario.bytes));
     group.bench_function(bench_id, move |b| {
         b.iter_batched(
-            || WavFile::open_with_options(&path, OpenOptions::default()).expect("open wav"),
+            || WavFile::open_with_options(&path, OpenOptions::default()),
             |wav_file| {
-                let samples = wav_file.read::<T>().expect("read wav");
-                black_box(samples);
+                if let Ok(file) = wav_file {
+                    let _ = black_box(file.read::<T>());
+                }
             },
             BatchSize::SmallInput,
         );
@@ -184,18 +190,18 @@ fn bench_hound_read_impl<T>(
 {
     let bench_id = BenchmarkId::new(format!("hound-{}", T::LABEL), case_label.to_string());
     let path = scenario.path.clone();
+    let read_all = |reader: hound::Result<WavReader<_>>| -> hound::Result<Vec<T>> { reader?.samples::<T>().collect() };
+    // Read once first, so a failing case is skipped instead of timed.
+    if let Err(e) = read_all(WavReader::open(&path)) {
+        eprintln!("hound cannot read {}: {e}; skipping {case_label}", path.display());
+        return;
+    }
 
     group.throughput(Throughput::Bytes(scenario.bytes));
     group.bench_function(bench_id, move |b| {
         b.iter_batched(
-            || WavReader::open(&path).expect("open wav"),
-            |mut reader| {
-                let samples: Vec<T> = reader
-                    .samples::<T>()
-                    .map(|result| result.expect("hound read"))
-                    .collect();
-                black_box(samples);
-            },
+            || WavReader::open(&path),
+            |reader| black_box(read_all(reader)),
             BatchSize::SmallInput,
         );
     });
@@ -218,8 +224,11 @@ fn bench_audio_samples_io_write<T>(
         b.iter_batched(
             || Cursor::new(Vec::with_capacity(capacity)),
             move |writer| {
-                audio_samples_io::write_with(writer, samples.as_ref(), audio_samples_io::types::FileType::WAV)
-                    .expect("write wav");
+                black_box(audio_samples_io::write_with(
+                    writer,
+                    samples.as_ref(),
+                    audio_samples_io::types::FileType::WAV,
+                ))
             },
             BatchSize::SmallInput,
         );
@@ -251,11 +260,14 @@ fn bench_hound_write_impl<T>(
         b.iter_batched(
             || Cursor::new(Vec::with_capacity(capacity)),
             move |writer| {
-                let mut wav_writer = hound::WavWriter::new(writer, spec).expect("hound writer");
-                for sample in signal.iter() {
-                    wav_writer.write_sample(*sample).expect("hound write");
-                }
-                wav_writer.finalize().expect("finalize");
+                let write_all = || -> hound::Result<()> {
+                    let mut wav_writer = hound::WavWriter::new(writer, spec)?;
+                    for sample in signal.iter() {
+                        wav_writer.write_sample(*sample)?;
+                    }
+                    wav_writer.finalize()
+                };
+                black_box(write_all())
             },
             BatchSize::SmallInput,
         );
@@ -284,7 +296,9 @@ where
         let arr = mono.into_array1().ok_or("generated tone should be mono")?;
         let len = arr.len();
         if let Some(expected) = frames_per_channel {
-            assert_eq!(len, expected, "generator length mismatch");
+            if len != expected {
+                return Err(format!("generator length mismatch: {len} frames, expected {expected}").into());
+            }
         } else {
             frames_per_channel = Some(len);
             planar.reserve(len * channels);
@@ -323,16 +337,16 @@ where
     Ok(signal)
 }
 
-fn asset_path<T: AudioSample>(sample_rate: u32, channels: usize) -> PathBuf {
-    let mut dir = assets_dir();
+fn asset_path<T: AudioSample>(sample_rate: u32, channels: usize) -> std::io::Result<PathBuf> {
+    let mut dir = assets_dir()?;
     dir.push(format!("{}_{}hz_{}ch.wav", T::LABEL, sample_rate, channels));
-    dir
+    Ok(dir)
 }
 
-fn assets_dir() -> PathBuf {
+fn assets_dir() -> std::io::Result<PathBuf> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ASSET_DIR);
-    fs::create_dir_all(&dir).expect("Failed to create asset directory");
-    dir
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 fn case_label(sample_rate: u32, channels: usize) -> String {

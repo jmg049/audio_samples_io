@@ -4,6 +4,13 @@
 //! plumbing (form id, ds64 sizes, 0xFFFFFFFF placeholders), not large payloads.
 
 #![cfg(feature = "wav")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::io::Write;
 

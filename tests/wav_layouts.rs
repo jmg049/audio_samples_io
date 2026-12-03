@@ -1,5 +1,12 @@
 #![cfg(feature = "wav")]
 //! Every layout of every sample type writes the same interleaved little-endian bytes.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    reason = "tests may panic on a failed check"
+)]
 
 use std::io::Cursor;
 

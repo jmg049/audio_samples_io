@@ -47,8 +47,8 @@ use crate::{
 /// let file = BufReader::new(File::open("audio.flac")?);
 /// let mut streamed = StreamedFlacFile::new(file)?;
 ///
-/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).unwrap();
-/// let channels = NonZeroU32::new(streamed.num_channels() as u32).unwrap();
+/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).ok_or("sample rate is 0")?;
+/// let channels = NonZeroU32::new(streamed.num_channels() as u32).ok_or("no channels")?;
 /// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(4096), sample_rate);
 ///
 /// while streamed.remaining_frames() > 0 {
@@ -56,7 +56,7 @@ use crate::{
 ///     // Process buffer…
 ///     if frames_read == 0 { break; }
 /// }
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct StreamedFlacFile<R> {
     reader: R,

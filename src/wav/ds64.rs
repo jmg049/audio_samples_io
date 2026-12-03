@@ -16,7 +16,7 @@
 //! Any other chunk whose 32-bit size field is `0xFFFFFFFF` finds its true size
 //! in the table.
 
-use crate::error::{AudioIOError, AudioIOResult};
+use crate::error::{AudioIOError, AudioIOResult, bytes_at};
 use crate::wav::chunks::ChunkID;
 
 /// Size fields of an RF64/BW64 `ds64` chunk.
@@ -49,11 +49,11 @@ impl Ds64 {
             ));
         }
 
-        let u64_at = |off: usize| u64::from_le_bytes(body[off..off + 8].try_into().expect("8-byte slice"));
-        let riff_size = u64_at(0);
-        let data_size = u64_at(8);
-        let sample_count = u64_at(16);
-        let table_len = u32::from_le_bytes(body[24..28].try_into().expect("4-byte slice")) as usize;
+        let u64_at = |off: usize, what: &str| bytes_at(body, off, what).map(u64::from_le_bytes);
+        let riff_size = u64_at(0, "ds64 RIFF size")?;
+        let data_size = u64_at(8, "ds64 data size")?;
+        let sample_count = u64_at(16, "ds64 sample count")?;
+        let table_len = u32::from_le_bytes(bytes_at(body, 24, "ds64 table length")?) as usize;
 
         let mut table = Vec::with_capacity(table_len.min(64));
         let mut off = DS64_MIN_BODY_LEN;
@@ -61,8 +61,8 @@ impl Ds64 {
             if off + 12 > body.len() {
                 break; // truncated table — keep what we have
             }
-            let id = ChunkID::new(body[off..off + 4].try_into().expect("4-byte slice"));
-            let size = u64_at(off + 4);
+            let id = ChunkID::new(&bytes_at(body, off, "ds64 table chunk id")?);
+            let size = u64_at(off + 4, "ds64 table chunk size")?;
             table.push((id, size));
             off += 12;
         }

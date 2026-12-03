@@ -728,7 +728,7 @@ where
 /// use audio_samples_io::open_streamed_flac_reader;
 /// use std::io::Cursor;
 ///
-/// let flac_bytes: Vec<u8> = std::fs::read("audio.flac").unwrap();
+/// let flac_bytes: Vec<u8> = std::fs::read("audio.flac")?;
 /// let cursor = Cursor::new(flac_bytes);
 /// let mut streamed = open_streamed_flac_reader(cursor)?;
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
@@ -1902,6 +1902,7 @@ where
 }
 
 #[cfg(all(test, feature = "wav"))]
+#[allow(clippy::unreachable, reason = "tests may panic on a failed check")]
 mod lib_tests {
     use std::time::Duration;
 
