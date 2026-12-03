@@ -87,6 +87,11 @@ name = "flac_rw"
 harness = false
 required-features = ["flac"]
 
+[[bench]]
+name = "streamed_read"
+harness = false
+required-features = ["wav", "flac", "aiff"]
+
 [[bin]]
 name = "benchmark_reporter"
 path = "src/bin/benchmark_reporter.rs"
