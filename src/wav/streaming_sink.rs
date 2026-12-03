@@ -10,6 +10,10 @@
 //!   that exactly that many frames were written.
 //! * **Unknown length** — pass `None`; the header uses the `0xFFFFFFFF` streaming convention. The resulting file is
 //!   non-standard but widely readable (this crate's reader clamps such sizes to the bytes actually present).
+//!
+//! [`WavSink::with_metadata`] adds LIST/INFO tags and cue points, written after the data by
+//! `finalize()`. That needs a known length: the header counts the metadata in the RIFF size, and
+//! an open-ended `data` chunk would swallow anything written after it.
 
 use std::io::Write;
 
@@ -20,6 +24,7 @@ use crate::{
     traits::{AudioStreamWrite, AudioStreamWriter},
     types::ValidatedSampleType,
     wav::{
+        WavMetadata,
         header::{build_wav_header, build_wav_header_infinite},
         streaming_writer::write_frames_converted,
     },
@@ -41,6 +46,8 @@ where
     data_bytes_written: u64,
     /// Bytes of the header, for working out where samples land.
     header_len: u64,
+    /// Serialised metadata chunks written after the data by finalize().
+    metadata: Vec<u8>,
     finalized: bool,
 }
 
@@ -53,11 +60,33 @@ where
     /// Pass `total_frames = Some(n)` when the final frame count is known (the header gets exact
     /// sizes); pass `None` for an open-ended stream (the header uses `0xFFFFFFFF` sizes).
     pub fn new(
+        writer: W,
+        channels: u16,
+        sample_rate: u32,
+        sample_type: ValidatedSampleType,
+        total_frames: Option<usize>,
+    ) -> AudioIOResult<Self> {
+        Self::with_metadata(writer, channels, sample_rate, sample_type, total_frames, &WavMetadata::default())
+    }
+
+    /// Create a non-seekable WAV sink that writes `metadata` (LIST/INFO tags, cue points) after
+    /// the audio data when it is finalized.
+    ///
+    /// The header written now counts the metadata in its RIFF size. With an empty
+    /// [`WavMetadata`] this is the same as [`new`](Self::new).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `metadata` is not empty and `total_frames` is `None`: an open-ended
+    /// `data` chunk runs to the end of the stream, so readers would take the metadata for audio.
+    /// Also returns an error if the file would exceed the 4 GiB WAV limit.
+    pub fn with_metadata(
         mut writer: W,
         channels: u16,
         sample_rate: u32,
         sample_type: ValidatedSampleType,
         total_frames: Option<usize>,
+        metadata: &WavMetadata,
     ) -> AudioIOResult<Self> {
         if channels == 0 {
             return Err(AudioIOError::corrupted_data_simple(
@@ -66,8 +95,30 @@ where
             ));
         }
 
+        let metadata = metadata.to_chunk_bytes();
         let header = match total_frames {
-            Some(frames) => build_wav_header(channels, sample_rate, sample_type, frames)?,
+            Some(frames) => {
+                let mut header = build_wav_header(channels, sample_rate, sample_type, frames)?;
+                if !metadata.is_empty() {
+                    let riff_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+                    let riff_size = u32::try_from(metadata.len())
+                        .ok()
+                        .and_then(|len| riff_size.checked_add(len))
+                        .ok_or_else(|| {
+                            AudioIOError::unsupported_format(format!(
+                                "A WAV file holds at most 4 GiB; {frames} frames and {} bytes of metadata would exceed it",
+                                metadata.len()
+                            ))
+                        })?;
+                    header[4..8].copy_from_slice(&riff_size.to_le_bytes());
+                }
+                header
+            },
+            None if !metadata.is_empty() => {
+                return Err(AudioIOError::unsupported_format(
+                    "WAV metadata needs a known length: pass total_frames, or write with StreamedWavWriter",
+                ));
+            },
             None => build_wav_header_infinite(channels, sample_rate, sample_type)?,
         };
         writer.write_all(&header)?;
@@ -82,6 +133,7 @@ where
             frames_written: 0,
             data_bytes_written: 0,
             header_len,
+            metadata,
             finalized: false,
         })
     }
@@ -174,6 +226,9 @@ where
         // (both the exact and the 0xFFFFFFFF header), so we only need to emit it.
         if self.data_bytes_written % 2 == 1 {
             self.writer.write_all(&[0])?;
+        }
+        if !self.metadata.is_empty() {
+            self.writer.write_all(&self.metadata)?;
         }
 
         self.writer.flush()?;

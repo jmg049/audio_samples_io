@@ -1316,8 +1316,10 @@ where
 /// Optional metadata chunks written after the audio `data` chunk.
 ///
 /// Lets callers persist tags and markers that would otherwise be lost on a read→write round-trip.
-/// Build one and pass it to [`crate::write_with_metadata`] or [`crate::write_with_metadata_to`].
-#[derive(Debug, Default, Clone)]
+/// Build one and pass it to [`crate::write_with_metadata`] or [`crate::write_with_metadata_to`],
+/// or to the streamed writers through [`StreamedWavWriter::set_metadata`](crate::wav::StreamedWavWriter::set_metadata)
+/// and [`WavSink::with_metadata`](crate::wav::WavSink::with_metadata).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WavMetadata {
     /// LIST/INFO tags (title, artist, …).
     pub info: Option<InfoMetadata>,
@@ -1332,7 +1334,7 @@ impl WavMetadata {
     }
 
     /// Serialise all present metadata into one contiguous, word-aligned buffer of complete chunks.
-    fn to_chunk_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_chunk_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         if let Some(ref info) = self.info
             && let Some(list) = info.to_list_chunk()

@@ -9,7 +9,7 @@ pub const INFO_TYPE: ChunkID = ChunkID::new(b"INFO");
 ///
 /// All fields are optional because INFO subchunks are individually optional.
 /// Unknown subchunks land in `extra`.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct InfoMetadata {
     /// INAM — clip title
     pub title: Option<String>,

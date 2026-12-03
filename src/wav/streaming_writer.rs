@@ -14,7 +14,7 @@ use crate::{
     fastio::write_interleaved_le,
     traits::{AudioStreamWrite, AudioStreamWriter},
     types::{ValidatedSampleType, channel_frame_view},
-    wav::FormatCode,
+    wav::{FormatCode, WavMetadata},
 };
 
 /// A streaming WAV file writer that encodes audio data incrementally.
@@ -56,6 +56,12 @@ use crate::{
 /// writer.finalize()?; // Updates headers with final sizes
 /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
 /// ```
+///
+/// # Metadata
+///
+/// [`set_metadata`](Self::set_metadata) adds LIST/INFO tags and cue points. They are written
+/// after the `data` chunk by `finalize()` and counted in the RIFF size, so they can be set at
+/// any point before then.
 #[derive(Debug)]
 pub struct StreamedWavWriter<W>
 where
@@ -82,6 +88,8 @@ where
     riff_size_offset: u64,
     /// Offset where data chunk size field is located (for backpatching)
     data_size_offset: u64,
+    /// Serialised metadata chunks written after the data by finalize()
+    metadata: Vec<u8>,
     /// Whether finalize() has been called
     finalized: bool,
 }
@@ -173,6 +181,7 @@ where
             data_bytes_written: 0,
             riff_size_offset,
             data_size_offset,
+            metadata: Vec::new(),
             finalized: false,
         })
     }
@@ -286,6 +295,25 @@ where
         self.sample_type
     }
 
+    /// Set the LIST/INFO tags and cue points that `finalize()` writes after the audio data.
+    ///
+    /// Replaces any metadata set before. An empty [`WavMetadata`] writes nothing, and the file
+    /// is then identical to one from a writer that was never given metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the writer is already finalized.
+    pub fn set_metadata(&mut self, metadata: &WavMetadata) -> AudioIOResult<()> {
+        if self.finalized {
+            return Err(AudioIOError::corrupted_data_simple(
+                "Cannot set metadata on a finalized stream",
+                "Call set_metadata before finalize()",
+            ));
+        }
+        self.metadata = metadata.to_chunk_bytes();
+        Ok(())
+    }
+
     /// Write raw audio bytes directly (for advanced use cases).
     ///
     /// The caller is responsible for ensuring the bytes are in the correct
@@ -330,11 +358,6 @@ where
             return Ok(()); // Already finalized, idempotent
         }
 
-        // Add padding byte if data size is odd
-        if self.data_bytes_written % 2 == 1 {
-            self.writer.write_all(&[0])?;
-        }
-
         // Calculate final sizes
         let data_size = self.data_bytes_written as u32;
         let padded_data_size = if self.data_bytes_written % 2 == 1 {
@@ -348,13 +371,21 @@ where
         let fmt_chunk_size: u64 = if use_extensible { 40 } else { 16 };
         let fmt_total_size = 8 + fmt_chunk_size;
 
-        // RIFF size = 4 (WAVE) + fmt total size + 8 (data header) + padded data size
-        let riff_size = 4 + fmt_total_size + 8 + padded_data_size;
+        // RIFF size = 4 (WAVE) + fmt total size + 8 (data header) + padded data size + metadata
+        let riff_size = 4 + fmt_total_size + 8 + padded_data_size + self.metadata.len() as u64;
 
         if riff_size > u64::from(u32::MAX) {
             return Err(AudioIOError::unsupported_format(format!(
                 "A WAV file holds at most 4 GiB; this one took {riff_size} bytes"
             )));
+        }
+
+        // The padding byte, if the data size is odd, then the metadata chunks.
+        if self.data_bytes_written % 2 == 1 {
+            self.writer.write_all(&[0])?;
+        }
+        if !self.metadata.is_empty() {
+            self.writer.write_all(&self.metadata)?;
         }
 
         // Remember current position
