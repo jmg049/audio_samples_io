@@ -837,6 +837,18 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         )?)
     }
 
+    /// The work buffer for interleaved samples of type `T`, `len` long, kept between reads.
+    fn take_scratch<T: StandardSample + 'static>(&mut self, len: usize) -> Vec<T> {
+        let mut scratch = self
+            .scratch
+            .take()
+            .and_then(|b| b.downcast::<Vec<T>>().ok())
+            .map_or_else(Vec::new, |b| *b);
+        scratch.clear();
+        scratch.resize(len, T::default());
+        scratch
+    }
+
     /// Read frames into a pre-allocated `AudioSamples` buffer.
     ///
     /// This is the primary zero-allocation read method. After initial buffer
@@ -895,27 +907,14 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         }
 
         let channels = self.channels as usize;
-        // The buffer already holds `frames_read` frames: decode straight into its memory.
-        let fits = buffer.samples_per_channel().get() == frames_read;
-        if fits && channels == 1 {
-            if let Some(out) = buffer.as_slice_mut() {
-                self.decode_read(frames_read, out);
-                self.current_frame += frames_read;
-                return Ok(frames_read);
-            }
-        }
-
-        let mut scratch = self
-            .scratch
-            .take()
-            .and_then(|b| b.downcast::<Vec<T>>().ok())
-            .map_or_else(Vec::new, |b| *b);
-        scratch.clear();
-        scratch.resize(frames_read * channels, T::default());
-        self.decode_read(frames_read, &mut scratch);
-
-        match (fits, buffer.as_slice_mut()) {
-            (true, Some(out)) => {
+        // Decode straight into the buffer's memory, set to `frames_read` frames.
+        let frames = NonZeroUsize::new(frames_read)
+            .ok_or_else(|| AudioIOError::corrupted_data_simple("Read failed", "no frames"))?;
+        match crate::traits::planar_slice_for(buffer, frames) {
+            Some(out) if channels == 1 => self.decode_read(frames_read, out),
+            Some(out) => {
+                let mut scratch = self.take_scratch::<T>(frames_read * channels);
+                self.decode_read(frames_read, &mut scratch);
                 let num_channels = NonZeroU32::new(channels as u32)
                     .ok_or_else(|| AudioIOError::corrupted_data_simple("Deinterleave failed", "zero channels"))?;
                 let (Some(from), Some(to)) = (
@@ -928,8 +927,10 @@ impl<R: std::io::Read> StreamedWavFile<R> {
                     .map_err(|e| AudioIOError::corrupted_data_simple("Deinterleave failed", e.to_string()))?;
                 self.scratch = Some(Box::new(scratch));
             },
-            // The buffer changes length (as at the end of the data): it takes the samples.
-            _ => {
+            // Samples that cannot be written in place are replaced.
+            None => {
+                let mut scratch = self.take_scratch::<T>(frames_read * channels);
+                self.decode_read(frames_read, &mut scratch);
                 // safety: frames_read > 0 and channels > 0, so there is at least one sample.
                 let converted = unsafe { NonEmptyVec::new_unchecked(scratch) };
                 crate::traits::fill_interleaved(buffer, converted, channels)?;

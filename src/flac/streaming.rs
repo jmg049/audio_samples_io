@@ -498,8 +498,8 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
 
     /// Decode frames into a pre-allocated `AudioSamples` buffer.
     ///
-    /// This is the primary zero-allocation-after-warmup read method (only the
-    /// per-call `out`/`flat` staging vectors allocate). Available for any
+    /// The frames are decoded into the buffer's own memory, so repeated reads do not
+    /// allocate. Available for any
     /// `Read` source — the [`AudioStreamRead`] trait impl below (`R: Read +
     /// Seek`) just delegates to this. The buffer must have the file's channel count
     /// and sample rate, and keeps its layout (see [`AudioStreamRead::read_frames_into`]).
@@ -519,74 +519,35 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         let num_channels = self.stream_info.channels as usize;
         crate::traits::check_read_buffer(buffer, num_channels, self.stream_info.sample_rate)?;
         let frames_to_read = frame_count.get().min(self.remaining_frames());
-        if frames_to_read == 0 {
+        let Some(frames) = NonZeroUsize::new(frames_to_read) else {
             return Ok(0);
-        }
-
-        // One Vec<T> per channel, capacity = frames_to_read.
-        let mut out: Vec<Vec<T>> = (0..num_channels).map(|_| Vec::with_capacity(frames_to_read)).collect();
-
-        // Inline i32 → T conversion closure.
-        // The match on `bits` is resolved at monomorphisation time.
-        let bits = self.stream_info.bits_per_sample;
-        let convert = move |s: i32| -> T {
-            match bits {
-                1..=8 => T::convert_from(((s) << (16 - bits as u32)) as i16),
-                9..=16 => T::convert_from(s as i16),
-                17..=24 => T::convert_from(I24::wrapping_from_i32(s)),
-                _ => T::convert_from(s),
-            }
         };
-
-        // Fill `out` from pending decoded samples and fresh decoded frames.
-        loop {
-            let filled = out.first().map(|v| v.len()).unwrap_or(0);
-            if filled >= frames_to_read {
-                break;
-            }
-
-            let available = self.pending_available();
-            if available > 0 {
-                let take = available.min(frames_to_read - filled);
-                let start = self.pending_start;
-                let end = start + take;
-                for (pending_ch, out_ch) in self.pending.iter().zip(out.iter_mut()) {
-                    for &s in &pending_ch[start..end] {
-                        out_ch.push(convert(s));
-                    }
-                }
-                self.pending_start += take;
-            } else {
-                // Decode another frame.
-                // Samples taken before a failure are passed, so the position follows them.
-                match self.decode_next_frame().inspect_err(|_| self.current_frame += filled)? {
-                    true => {
-                        // pending refreshed; loop will drain it.
-                    },
-                    false => {
-                        // EOF — stop filling.
-                        break;
-                    },
-                }
-            }
-        }
-
-        let actual_frames = out.first().map(|v| v.len()).unwrap_or(0);
-        if actual_frames == 0 {
+        // At the end of the stream the buffer is left as it is.
+        if self.pending_available() == 0 && !self.decode_next_frame()? {
             return Ok(0);
         }
 
-        self.current_frame += actual_frames;
-
-        // Build a flat planar Vec<T>: [ch0[0..N], ch1[0..N], …].
-        let mut flat: Vec<T> = Vec::with_capacity(num_channels * actual_frames);
-        for ch_data in out {
-            flat.extend(ch_data);
+        // Decode into the buffer's own memory where it can be. A read cut short by the end of
+        // the stream leaves a gap after each channel, which truncating the buffer closes.
+        let filled = match crate::traits::planar_slice_for(buffer, frames) {
+            Some(out) => self.read_planar_into(out)?,
+            None => {
+                let mut planar = vec![T::default(); num_channels * frames_to_read];
+                let filled = self.read_planar_into(&mut planar)?;
+                for ch in 1..num_channels {
+                    planar.copy_within(ch * frames_to_read..ch * frames_to_read + filled, ch * filled);
+                }
+                planar.truncate(num_channels * filled);
+                crate::traits::fill_planar(buffer, planar, num_channels)?;
+                return Ok(filled);
+            },
+        };
+        if let Some(short) = NonZeroUsize::new(filled)
+            && filled < frames_to_read
+        {
+            buffer.truncate_frames(short)?;
         }
-
-        crate::traits::fill_planar(buffer, flat, num_channels)?;
-
-        Ok(actual_frames)
+        Ok(filled)
     }
 }
 

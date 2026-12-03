@@ -255,6 +255,11 @@ pub trait AudioStreamRead: AudioStreamReader + AudioFileMetadata {
     /// This is the primary zero-allocation read method. After initial buffer
     /// allocation, repeated calls reuse the same memory.
     ///
+    /// The buffer's length becomes the number of frames read. Samples are decoded into the
+    /// buffer's own memory, also when the length changes, as for a short last read. Memory is
+    /// only allocated when the buffer grows past what it has held, or when its samples cannot
+    /// be written in place (interleaved storage, or borrowed samples that would have to grow).
+    ///
     /// The buffer must have the stream's channel count and sample rate. It keeps its
     /// layout: a mono buffer stays mono and a multi-channel one stays multi-channel,
     /// so `zeros_multi(channels, block, sample_rate)` works for mono files too.
@@ -451,6 +456,27 @@ where
         buffer.replace_with_multi(data)?;
     }
     Ok(())
+}
+
+/// Sets the read buffer's length to `frames` and returns its samples as one planar block
+/// (`frames` samples of channel 0, then channel 1, and so on) to decode into. The buffer
+/// keeps its memory, unless it has to grow past what it has.
+///
+/// Returns `None` when the samples cannot be written in place: interleaved storage, or
+/// mutably borrowed samples that would have to grow. The caller then builds new samples and
+/// passes them to [`fill_planar`]. The buffer's length may already have changed then.
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
+pub(crate) fn planar_slice_for<'b, T>(
+    buffer: &'b mut AudioSamples<'_, T>,
+    frames: std::num::NonZeroUsize,
+) -> Option<&'b mut [T]>
+where
+    T: StandardSample,
+{
+    if buffer.samples_per_channel() != frames && buffer.resize_frames(frames, T::default()).is_err() {
+        return None;
+    }
+    buffer.as_slice_mut()
 }
 
 /// [`fill_planar`] for interleaved samples (frame by frame), which are deinterleaved first

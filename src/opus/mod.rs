@@ -177,6 +177,26 @@ where
     T: StandardSample,
 {
     let mut planar = vec![T::default(); channels * frames];
+    decode_planar_into(decoder, channels, scratch, &mut planar)?;
+    Ok(planar)
+}
+
+/// [`decode_planar`] into `planar`, which holds `planar.len() / channels` frames.
+///
+/// # Errors
+///
+/// As [`decode_planar`]. The frames decoded before the error are in `planar`.
+pub(crate) fn decode_planar_into<R, T>(
+    decoder: &mut OggOpusStreamDecoder<R>,
+    channels: usize,
+    scratch: &mut Vec<f32>,
+    planar: &mut [T],
+) -> AudioIOResult<()>
+where
+    R: std::io::Read,
+    T: StandardSample,
+{
+    let frames = planar.len() / channels;
     scratch.resize(BLOCK_FRAMES.min(frames) * channels, 0.0);
     let mut done = 0;
     while done < frames {
@@ -197,7 +217,7 @@ where
         }
         done += got;
     }
-    Ok(planar)
+    Ok(())
 }
 
 /// Builds 48 kHz `AudioSamples` from planar samples.

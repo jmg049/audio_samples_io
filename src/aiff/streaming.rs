@@ -501,18 +501,28 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
             return Ok(0);
         }
 
-        // Decode directly into planar (channel-major) order — SSND is
-        // interleaved, so this both converts and deinterleaves in one pass.
-        let mut planar: Vec<T> = Vec::with_capacity(channels * frames_read);
-        for ch in 0..channels {
-            for frame in 0..frames_read {
-                let at = (frame * channels + ch) * bps;
-                let sample = &self.byte_buffer[at..at + bps];
-                planar.push(decode_sample_be(sample, self.encoding, self.sample_type));
+        // Decode into planar (channel-major) order. SSND is interleaved, so this both converts
+        // and deinterleaves in one pass. The buffer's own memory is used where it can be.
+        let (encoding, sample_type) = (self.encoding, self.sample_type);
+        let bytes = &self.byte_buffer[..frames_read * frame_bytes];
+        let decode = |out: &mut [T]| {
+            for (ch, channel) in out.chunks_exact_mut(frames_read).enumerate() {
+                for (frame, sample) in channel.iter_mut().enumerate() {
+                    let at = (frame * channels + ch) * bps;
+                    *sample = decode_sample_be(&bytes[at..at + bps], encoding, sample_type);
+                }
             }
+        };
+        let frames = NonZeroUsize::new(frames_read)
+            .ok_or_else(|| AudioIOError::corrupted_data_simple("Read failed", "no frames"))?;
+        match crate::traits::planar_slice_for(buffer, frames) {
+            Some(out) => decode(out),
+            None => {
+                let mut planar = vec![T::default(); channels * frames_read];
+                decode(&mut planar);
+                crate::traits::fill_planar(buffer, planar, channels)?;
+            },
         }
-
-        crate::traits::fill_planar(buffer, planar, channels)?;
 
         self.current_frame += frames_read;
         Ok(frames_read)

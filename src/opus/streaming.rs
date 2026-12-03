@@ -10,7 +10,7 @@ use audio_samples::{AudioSamples, traits::StandardSample};
 use ruopus::ogg::OggOpusStreamDecoder;
 
 use super::{
-    OPUS_SAMPLE_RATE, OpusFileInfo, decode_planar, file_info, opus_error,
+    OPUS_SAMPLE_RATE, OpusFileInfo, decode_planar, decode_planar_into, file_info, opus_error,
     opus_file::{base_info, frames_duration},
     stream_frames,
 };
@@ -141,12 +141,18 @@ where
         let channels = usize::from(self.channels);
         crate::traits::check_read_buffer(buffer, channels, OPUS_SAMPLE_RATE)?;
         let frames = frame_count.get().min(self.remaining_frames());
-        if frames == 0 {
+        let Some(frames) = NonZeroUsize::new(frames) else {
             return Ok(0);
+        };
+        // Into the buffer's own memory where it can be.
+        match crate::traits::planar_slice_for(buffer, frames) {
+            Some(out) => decode_planar_into(&mut self.decoder, channels, &mut self.scratch, out)?,
+            None => {
+                let planar = decode_planar::<_, T>(&mut self.decoder, channels, frames.get(), &mut self.scratch)?;
+                crate::traits::fill_planar(buffer, planar, channels)?;
+            },
         }
-        let planar = decode_planar::<_, T>(&mut self.decoder, channels, frames, &mut self.scratch)?;
-        crate::traits::fill_planar(buffer, planar, channels)?;
-        Ok(frames)
+        Ok(frames.get())
     }
 }
 
