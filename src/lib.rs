@@ -446,7 +446,10 @@ pub fn info<P: AsRef<Path>>(fp: P) -> AudioIOResult<BaseAudioInfo> {
                 use crate::flac::StreamedFlacFile;
                 use crate::traits::AudioFileMetadata;
                 let file = BufReader::with_capacity(4096, File::open(path)?);
-                StreamedFlacFile::new(file)?.base_info()
+                let mut flac = StreamedFlacFile::new(file)?;
+                // When STREAMINFO leaves the length out, the end of the file gives it.
+                flac.find_length_from_end()?;
+                flac.base_info()
             }
         },
         FileType::AIFF => {

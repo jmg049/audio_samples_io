@@ -397,6 +397,10 @@ where
         Ok(v) => v,
         Err(e) => return Some(Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))),
     };
+    // STREAMINFO leaves the length out: the general path below finds it.
+    if flac.total_frames() == usize::MAX {
+        return None;
+    }
     let channels = info.channels as usize;
     let total_samples = info.total_samples;
     if channels == 0 || total_samples == 0 || total_samples % channels != 0 {

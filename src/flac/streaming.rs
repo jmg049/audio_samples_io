@@ -21,6 +21,7 @@ use crate::{
         FlacFileInfo,
         constants::FLAC_MARKER,
         error::FlacError,
+        flac_file::samples_from_last_frame,
         frame::{decode_frame_into_scratch, parse_frame_position},
         metadata::{MetadataBlockType, StreamInfo},
     },
@@ -64,7 +65,8 @@ pub struct StreamedFlacFile<R> {
     validated_sample_type: ValidatedSampleType,
     /// Byte offset from file start where audio frames begin.
     audio_data_start: u64,
-    /// Per-channel sample count (= stream_info.total_samples).
+    /// Per-channel sample count: STREAMINFO's, or `usize::MAX` when STREAMINFO gives 0
+    /// (unknown) until the end of the frames is reached.
     total_frames: usize,
     /// Per-channel samples consumed so far.
     current_frame: usize,
@@ -127,6 +129,10 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     }
 
     /// Get the total number of frames in the stream.
+    ///
+    /// A FLAC stream may leave its length out of STREAMINFO (a count of 0). For such a stream
+    /// this is `usize::MAX` until a read or seek reaches the end of the frames, and the number
+    /// of frames from then on.
     #[inline]
     pub const fn total_frames(&self) -> usize {
         self.total_frames
@@ -223,7 +229,10 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         };
 
         let num_channels = stream_info.channels as usize;
-        let total_frames = stream_info.total_samples as usize;
+        let total_frames = match stream_info.total_samples {
+            0 => usize::MAX,
+            n => usize::try_from(n).unwrap_or(usize::MAX),
+        };
 
         // Choose read buffer capacity: at least two frames, so that a frame found in the buffer
         // is whole; 64 KiB when max_frame_size is unknown (0).
@@ -321,8 +330,18 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     /// Decode the next FLAC frame from the internal buffer into `self.scratch`.
     ///
     /// Returns `Ok(true)` when a frame was successfully decoded and `Ok(false)` at
-    /// end-of-stream.
+    /// end-of-stream. At the end of a stream of unknown length, the length becomes known.
     fn decode_next_into_scratch(&mut self) -> AudioIOResult<bool> {
+        let decoded = self.decode_buffered_frame()?;
+        if !decoded && self.stream_info.total_samples == 0 {
+            self.total_frames = usize::try_from(self.next_frame_sample).unwrap_or(usize::MAX);
+        }
+        Ok(decoded)
+    }
+
+    /// [`decode_next_into_scratch`](Self::decode_next_into_scratch) without the end-of-stream
+    /// bookkeeping.
+    fn decode_buffered_frame(&mut self) -> AudioIOResult<bool> {
         loop {
             // Refill before a frame might be cut off: decoding half a frame and retrying costs
             // more than moving a few bytes. Without a known frame size, at least the sync code.
@@ -572,6 +591,43 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
 }
 
 impl<R: ReadSeek> StreamedFlacFile<R> {
+    /// For a stream whose STREAMINFO leaves the length out, find the length from the last frame
+    /// and set `total_frames`. Only the end of the source is read, and the position is kept.
+    /// The length stays unknown when no whole frame is found at the end.
+    pub(crate) fn find_length_from_end(&mut self) -> AudioIOResult<()> {
+        if self.total_frames != usize::MAX || self.stream_info.total_samples != 0 {
+            return Ok(());
+        }
+        let end = self.reader.seek(SeekFrom::End(0)).map_err(AudioIOError::from)?;
+        let audio_len = end.saturating_sub(self.audio_data_start);
+        // At least two of the largest frames; when that size is unknown, 1 MiB, then larger.
+        let mut window = match self.stream_info.max_frame_size {
+            0 => 1 << 20,
+            max => 2 * u64::from(max),
+        }
+        .max(64 * 1024);
+        let found = loop {
+            let len = window.min(audio_len);
+            self.reader
+                .seek(SeekFrom::Start(end - len))
+                .map_err(AudioIOError::from)?;
+            let mut tail = vec![0u8; len as usize];
+            let n = read_full(&mut self.reader, &mut tail).map_err(AudioIOError::from)?;
+            let found = samples_from_last_frame(&tail[..n], &self.stream_info);
+            if found > 0 || len == audio_len {
+                break found;
+            }
+            window = window.saturating_mul(4);
+        };
+        // Back to the end of the buffered bytes, where the next refill reads.
+        let resume = self.buf_file_offset + self.buf_end as u64;
+        self.reader.seek(SeekFrom::Start(resume)).map_err(AudioIOError::from)?;
+        if found > 0 {
+            self.total_frames = usize::try_from(found).unwrap_or(usize::MAX);
+        }
+        Ok(())
+    }
+
     /// Continue decoding from the frame at `offset`, which starts at `first_sample`.
     fn restart_at(&mut self, first_sample: u64, offset: u64) -> AudioIOResult<()> {
         self.reader.seek(SeekFrom::Start(offset)).map_err(AudioIOError::from)?;
@@ -585,6 +641,18 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
         self.current_frame = first_sample as usize;
         for ch in &mut self.pending {
             ch.clear();
+        }
+        Ok(())
+    }
+
+    /// An error when a seek to `frame` stopped short because the frames ended first, as they can
+    /// in a stream of unknown length or a cut-off file. The position stays at the end.
+    fn check_reached(&self, frame: usize) -> AudioIOResult<()> {
+        if self.current_frame < frame {
+            return Err(AudioIOError::SeekError(format!(
+                "Frame {} is beyond end of stream (total frames: {})",
+                frame, self.current_frame
+            )));
         }
         Ok(())
     }
@@ -673,7 +741,8 @@ impl<R: std::io::Read> AudioFileMetadata for StreamedFlacFile<R> {
             .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "sample rate cannot be zero"))?;
         let byte_rate = sample_rate.get() * block_align as u32;
 
-        let samples_per_channel = si.total_samples as usize;
+        // `usize::MAX` frames, and so samples, while the length is unknown.
+        let samples_per_channel = self.total_frames;
         let total_all_channels = samples_per_channel.saturating_mul(channels as usize);
         let duration = Duration::from_secs_f64(samples_per_channel as f64 / sample_rate.get() as f64);
 
@@ -714,7 +783,7 @@ impl<R: std::io::Read> AudioFileMetadata for StreamedFlacFile<R> {
     }
 
     fn total_samples(&self) -> usize {
-        self.total_frames * self.stream_info.channels as usize
+        self.total_frames.saturating_mul(self.stream_info.channels as usize)
     }
 
     fn duration(&self) -> AudioIOResult<Duration> {
@@ -784,7 +853,8 @@ impl<R: ReadSeek> AudioStreamReader for StreamedFlacFile<R> {
 
         // A short way ahead: keep decoding from here.
         if frame >= self.current_frame && target - self.current_frame as u64 <= 4 * block {
-            return self.discard_until(frame);
+            self.discard_until(frame)?;
+            return self.check_reached(frame);
         }
 
         // The nearest frame decoded so far at or before the target...
@@ -812,10 +882,11 @@ impl<R: ReadSeek> AudioStreamReader for StreamedFlacFile<R> {
             // A false sync that passed the CRC-8: decode from the known frame instead.
             Err(_) if start != known => {
                 self.restart_at(known.0, known.1)?;
-                self.discard_until(frame)
+                self.discard_until(frame)?;
             },
-            other => other,
+            other => other?,
         }
+        self.check_reached(frame)
     }
 
     fn reset(&mut self) -> AudioIOResult<()> {

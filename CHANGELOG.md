@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - WAV: `StreamedWavFile` streams IMA and Microsoft ADPCM data, which it refused. It reads and decodes one block at a time and gives the same samples as a whole-file read, through `read_frames_into`, `read_interleaved_into`, `samples()`, `frames()` and `windows()`, with and without `Seek`. A seek into the middle of a block decodes that block from its start. A final block cut short is dropped, as in a whole-file read.
 
 ### Fixed
+- FLAC: files whose STREAMINFO gives a total length of 0 (unknown, as a FLAC written to a pipe may) read in full. `StreamedFlacFile` read nothing from them; it now reads to the end of the frames. Its `total_frames` is `usize::MAX` until a read or seek reaches the end, as for a forward-only WAV of unknown size, and the real count from then on. Seeking works by decoding forward, and a seek past the end is an error that leaves the position at the end. `FlacFile`, `read` and `info` find the length from the last frame, so they report the right length and duration.
 - FLAC: `FlacFile::total_samples` counted one channel only; it counts every channel, as `base_info` does, so `samples_per_channel` is right for multi-channel files.
 - WAV: `WavFile::open` rejected files larger than 2 GiB.
 - `read_pyarray` reads AIFF files. It returned "Unsupported file format".

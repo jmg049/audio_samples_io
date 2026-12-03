@@ -29,7 +29,7 @@ use super::{
     constants::FLAC_MARKER,
     data::DecodedAudio,
     error::FlacError,
-    frame::{decode_frame_into_channels, decode_frame_into_scratch},
+    frame::{decode_frame_into_channels, decode_frame_into_scratch, parse_frame_position},
     metadata::{MetadataBlockType, StreamInfo},
 };
 use crate::{
@@ -102,7 +102,8 @@ pub struct FlacFile<'a> {
     audio_data_offset: usize,
     /// Validated sample type
     sample_type: ValidatedSampleType,
-    /// Total samples (cached from STREAMINFO)
+    /// Samples per channel: STREAMINFO's count, or, when STREAMINFO gives 0 (unknown), the
+    /// count found from the last frame.
     total_samples: u64,
 }
 
@@ -124,7 +125,7 @@ impl<'a> FlacFile<'a> {
     fn decode_all_frames(&self) -> Result<DecodedAudio, FlacError> {
         let num_channels = self.stream_info.channels as usize;
         let total_frames = if num_channels > 0 {
-            self.stream_info.total_samples as usize
+            self.total_samples as usize
         } else {
             0
         };
@@ -283,19 +284,21 @@ impl<'a> FlacFile<'a> {
         use audio_samples::I24;
 
         let num_channels = self.stream_info.channels as usize;
-        let total_spc = self.stream_info.total_samples as usize;
+        let total_spc = self.total_samples as usize;
         let bits = self.stream_info.bits_per_sample;
         let block_size_hint = self.stream_info.max_block_size as usize;
 
-        if num_channels == 0 || total_spc == 0 {
+        if num_channels == 0 {
             return Ok(Vec::new());
         }
 
-        // The usual case: STREAMINFO's sample count holds, and the frames are decoded
-        // straight into the planar result.
+        // The usual case: the sample count holds, and the frames are decoded straight into the
+        // planar result. With no count, the frames are decoded one by one below.
         let mut planar: Vec<T> = Vec::with_capacity(num_channels * total_spc);
         // SAFETY: the capacity covers `num_channels * total_spc` values.
-        if let Some(written) = unsafe { self.decode_planar_into(planar.as_mut_ptr(), total_spc)? } {
+        if total_spc > 0
+            && let Some(written) = unsafe { self.decode_planar_into(planar.as_mut_ptr(), total_spc)? }
+        {
             let p = planar.as_mut_ptr();
             if written < total_spc {
                 // A truncated stream: close the gaps between the channels.
@@ -398,7 +401,7 @@ impl<'a> AudioFileMetadata for FlacFile<'a> {
 
         // In FLAC STREAMINFO, `total_samples` is ALREADY the per-channel sample count
         // (the FLAC spec calls this "inter-channel samples").
-        let samples_per_channel = si.total_samples as usize;
+        let samples_per_channel = self.total_samples as usize;
         let total_all_channels = samples_per_channel.saturating_mul(channels as usize);
         let duration = Duration::from_secs_f64(samples_per_channel as f64 / sample_rate.get() as f64);
 
@@ -564,7 +567,10 @@ impl<'a> AudioFile for FlacFile<'a> {
             },
         };
 
-        let total_samples = stream_info.total_samples;
+        let total_samples = match stream_info.total_samples {
+            0 => samples_from_last_frame(&bytes[offset..], &stream_info),
+            n => n,
+        };
 
         Ok(FlacFile {
             data_source,
@@ -580,6 +586,32 @@ impl<'a> AudioFile for FlacFile<'a> {
     fn len(&self) -> u64 {
         self.data_source.len() as u64
     }
+}
+
+/// The samples per channel in a stream whose STREAMINFO leaves the count out: the first sample
+/// of the last frame plus its block size. The last frame is the last position, searching back
+/// from the end, that decodes as a whole frame (its CRC-16 matches). 0 when no frame decodes.
+pub(crate) fn samples_from_last_frame(frames: &[u8], stream_info: &StreamInfo) -> u64 {
+    let channels = stream_info.channels as usize;
+    let mut scratch: Vec<Vec<i32>> = (0..channels).map(|_| Vec::new()).collect();
+    for start in (0..frames.len().saturating_sub(1)).rev() {
+        if frames[start] != 0xFF || (frames[start + 1] & 0xFC) != 0xF8 {
+            continue;
+        }
+        let data = &frames[start..];
+        let Some((first_sample, block_size)) = parse_frame_position(
+            data,
+            u32::from(stream_info.min_block_size),
+            channels,
+            stream_info.bits_per_sample,
+        ) else {
+            continue;
+        };
+        if decode_frame_into_scratch(data, stream_info.sample_rate, stream_info.bits_per_sample, &mut scratch).is_ok() {
+            return first_sample + u64::from(block_size);
+        }
+    }
+    0
 }
 
 impl<'a> AudioFileRead<'a> for FlacFile<'a> {
@@ -1151,7 +1183,10 @@ mod tests {
         let info = flac.base_info().unwrap();
         assert_eq!(info.channels, 2);
         assert_eq!(flac.total_samples(), info.total_samples);
-        assert_eq!(flac.samples_per_channel().unwrap() as u64, flac.stream_info().total_samples);
+        assert_eq!(
+            flac.samples_per_channel().unwrap() as u64,
+            flac.stream_info().total_samples
+        );
     }
 
     #[test]
