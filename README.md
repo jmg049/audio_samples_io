@@ -116,6 +116,11 @@ MIT License
 Contributions are welcome. Please open an issue or submit a pull request on
 [GitHub](https://github.com/jmg049/audio_samples_io).
 
+`cargo test --features full` runs the tests. The NumPy tests need a Python with NumPy
+inside the test binary, so `cargo test` lists them as ignored. Run them with
+`./numpy_tests.sh` (Linux). It uses `.venv/bin/python`, or the Python named by `PYTHON`.
+Make that environment with `uv venv && uv pip install numpy`.
+
 ## Citing
 
 If you use AudioSamples in research, please cite:

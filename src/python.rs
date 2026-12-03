@@ -651,15 +651,21 @@ mod tests {
 
     use super::*;
 
+    /// Fails the test when the embedded Python has no NumPy. Tests that call this are ignored by
+    /// default; `./numpy_tests.sh` runs them with a Python that has NumPy.
+    fn require_numpy(py: Python<'_>) {
+        if let Err(e) = py.import("numpy") {
+            panic!("the embedded Python has no NumPy ({e}); run ./numpy_tests.sh");
+        }
+    }
+
     #[test]
     #[cfg(feature = "numpy")]
+    #[ignore = "needs NumPy in the embedded Python; run ./numpy_tests.sh"]
     fn test_create_pyarray_fortran_stereo() {
         Python::initialize();
         Python::attach(|py| {
-            if py.import("numpy").is_err() {
-                eprintln!("skipped: the embedded interpreter has no numpy");
-                return;
-            }
+            require_numpy(py);
             // Interleaved stereo: [L0, R0, L1, R1, L2, R2]
             let interleaved = non_empty_vec![1i16, 2, 3, 4, 5, 6];
             let channels = 2;
@@ -693,13 +699,11 @@ mod tests {
 
     #[test]
     #[cfg(feature = "numpy")]
+    #[ignore = "needs NumPy in the embedded Python; run ./numpy_tests.sh"]
     fn test_create_pyarray_fortran_mono() {
         Python::initialize();
         Python::attach(|py| {
-            if py.import("numpy").is_err() {
-                eprintln!("skipped: the embedded interpreter has no numpy");
-                return;
-            }
+            require_numpy(py);
             // Mono: [S0, S1, S2, S3]
             let mono = non_empty_vec![10i16, 20, 30, 40];
             let channels = 1;
@@ -784,13 +788,11 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "numpy", target_endian = "little"))]
+    #[ignore = "needs NumPy in the embedded Python; run ./numpy_tests.sh"]
     fn array_reads_decode_companded_data() {
         Python::initialize();
         Python::attach(|py| {
-            if py.import("numpy").is_err() {
-                eprintln!("skipped: the embedded interpreter has no numpy");
-                return;
-            }
+            require_numpy(py);
             for (path, channels, expected) in companded_cases() {
                 let frames = expected.len() / channels as usize;
                 let (array, _) = read_pyarray::<_, i16>(py, &path).expect("read_pyarray");
@@ -853,13 +855,11 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "numpy", feature = "aiff"))]
+    #[ignore = "needs NumPy in the embedded Python; run ./numpy_tests.sh"]
     fn array_reads_aiff() {
         Python::initialize();
         Python::attach(|py| {
-            if py.import("numpy").is_err() {
-                eprintln!("skipped: the embedded interpreter has no numpy");
-                return;
-            }
+            require_numpy(py);
             let (path, expected) = aiff_case("array");
             let (array, info) = read_pyarray::<_, i16>(py, &path).expect("read_pyarray");
             let ro: PyReadonlyArray2<i16> = array.bind(py).readonly();
