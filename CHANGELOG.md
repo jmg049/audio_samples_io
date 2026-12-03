@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - WAV: `WavFile::open` rejected files larger than 2 GiB.
+- `read_pyarray` reads AIFF files. It returned "Unsupported file format".
 - `open_streamed_dyn` opens AIFF files.
 - WAV and AIFF streamed readers lost part of a frame when the source returned fewer bytes than asked, as a `BufReader` does. A file could lose frames and have its channels swapped from there on. This affects `read_frames_into`, `samples()`, `frames()` and `windows()`, with and without `Seek`.
 - WAV, AIFF and FLAC streamed readers open and read sources that return a few bytes at a time, and retry interrupted reads.

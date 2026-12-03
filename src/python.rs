@@ -517,6 +517,16 @@ where
 
             Ok((nev, info))
         },
+        #[cfg(feature = "aiff")]
+        FileType::AIFF => {
+            use crate::aiff::AiffFile;
+            use crate::traits::AudioFileRead;
+
+            let aiff_file = AiffFile::open_with_options(path, OpenOptions::default())?;
+            let info = aiff_file.base_info()?;
+            let interleaved_vec = aiff_file.read::<T>()?.to_interleaved_vec();
+            Ok((interleaved_vec, info))
+        },
         other => Err(AudioIOError::unsupported_format(format!(
             "Unsupported file format: {:?}",
             other
@@ -805,6 +815,63 @@ mod tests {
                 }
                 std::fs::remove_file(&path).ok();
             }
+        });
+    }
+
+    /// A stereo 16-bit AIFF file at a temporary path, with its interleaved samples.
+    #[cfg(feature = "aiff")]
+    fn aiff_case(name: &str) -> (std::path::PathBuf, Vec<i16>) {
+        use audio_samples::{AudioSamples, sample_rate};
+        let frames = 100usize;
+        let left: Vec<i16> = (0..frames as i16).map(|i| i * 3).collect();
+        let right: Vec<i16> = (0..frames as i16).map(|i| -i * 5).collect();
+        let planar = ndarray::Array2::from_shape_vec((2, frames), [left.clone(), right.clone()].concat())
+            .expect("shape the samples");
+        let audio = AudioSamples::new_multi_channel(planar, sample_rate!(22_050)).expect("make the audio");
+        let path = std::env::temp_dir().join(format!(
+            "asio_py_{name}_{}_{:?}.aiff",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        crate::write(&path, &audio).expect("write the test file");
+        let interleaved = left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]).collect();
+        (path, interleaved)
+    }
+
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "aiff"))]
+    fn interleaved_reads_aiff() {
+        let (path, expected) = aiff_case("interleaved");
+        let (samples, info) = read_interleaved_with_info::<_, i16>(&path).expect("read");
+        assert_eq!(samples.into_vec(), expected);
+        assert_eq!(info.channels, 2);
+        assert_eq!(info.sample_rate.get(), 22_050);
+        let (samples, _) = read_interleaved_with_info::<_, f32>(&path).expect("read f32");
+        assert_eq!(samples.len().get(), expected.len());
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "aiff"))]
+    fn array_reads_aiff() {
+        Python::initialize();
+        Python::attach(|py| {
+            if py.import("numpy").is_err() {
+                eprintln!("skipped: the embedded interpreter has no numpy");
+                return;
+            }
+            let (path, expected) = aiff_case("array");
+            let (array, info) = read_pyarray::<_, i16>(py, &path).expect("read_pyarray");
+            let ro: PyReadonlyArray2<i16> = array.bind(py).readonly();
+            let nd = ro.as_array();
+            assert_eq!(nd.shape(), &[2, 100]);
+            assert_eq!(info.sample_rate.get(), 22_050);
+            for f in 0..100 {
+                for c in 0..2 {
+                    assert_eq!(nd[[c, f]], expected[f * 2 + c]);
+                }
+            }
+            std::fs::remove_file(&path).ok();
         });
     }
 
