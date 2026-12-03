@@ -68,12 +68,12 @@
     doc = r#" | Stream a FLAC file or reader | `open_streamed_flac`, `open_streamed_flac_reader` |"#
 )]
 #![cfg_attr(
-    any(feature = "wav", feature = "flac"),
-    doc = r#" | Stream any supported file | [`open_streamed_dyn`] |"#
+    any(feature = "wav", feature = "flac", feature = "aiff"),
+    doc = r#" | Stream any supported file | [`open_streamed_any`] (reads samples), [`open_streamed_dyn`] (trait object, no samples) |"#
 )]
 #![cfg_attr(
-    not(any(feature = "wav", feature = "flac")),
-    doc = r#" | Stream any supported file | `open_streamed_dyn` |"#
+    not(any(feature = "wav", feature = "flac", feature = "aiff")),
+    doc = r#" | Stream any supported file | `open_streamed_any` (reads samples), [`open_streamed_dyn`] (trait object, no samples) |"#
 )]
 #![cfg_attr(
     any(feature = "wav", feature = "flac"),
@@ -172,12 +172,20 @@
 #![cfg_attr(feature = "aiff", doc = r#" | `aiff` | [`aiff`] |"#)]
 #![cfg_attr(not(feature = "aiff"), doc = r#" | `aiff` | `aiff` |"#)]
 #![cfg_attr(
+    any(feature = "wav", feature = "flac", feature = "aiff"),
+    doc = r#" | `wav`, `flac` or `aiff` | [`streaming`]; [`open_streamed_any`] |"#
+)]
+#![cfg_attr(
+    not(any(feature = "wav", feature = "flac", feature = "aiff")),
+    doc = r#" | `wav`, `flac` or `aiff` | `streaming`; `open_streamed_any` |"#
+)]
+#![cfg_attr(
     any(feature = "wav", feature = "flac"),
-    doc = r#" | `wav` or `flac` | [`streaming`]; [`open_streamed_dyn`], [`create_streamed`] |"#
+    doc = r#" | `wav` or `flac` | [`create_streamed`] |"#
 )]
 #![cfg_attr(
     not(any(feature = "wav", feature = "flac")),
-    doc = r#" | `wav` or `flac` | `streaming`; `open_streamed_dyn`, `create_streamed` |"#
+    doc = r#" | `wav` or `flac` | `create_streamed` |"#
 )]
 #![cfg_attr(
     feature = "resampling",
@@ -232,8 +240,10 @@ pub mod aiff;
 #[cfg(feature = "aiff")]
 pub use crate::aiff::{AiffFile, write_aiff};
 
-#[cfg(any(feature = "wav", feature = "flac"))]
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 pub mod streaming;
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+pub use crate::streaming::StreamedAudioReader;
 #[cfg(any(feature = "wav", feature = "flac"))]
 pub use crate::streaming::StreamedAudioWriter;
 
@@ -663,22 +673,95 @@ where
     flac::StreamedFlacFile::new(reader)
 }
 
+/// Open a WAV, FLAC or AIFF file for streaming reads, choosing the format from the file
+/// extension.
+///
+/// Returns a [`StreamedAudioReader`], which implements [`AudioStreamReader`] for position and
+/// seeking and [`AudioStreamRead`](traits::AudioStreamRead) for decoding samples, so the same code
+/// reads every format. WAV files are opened as by [`open_streamed`] when the `wav` feature is on.
+///
+/// # Errors
+///
+/// Returns an error if the extension is not a supported format, if the format's feature is not
+/// enabled, or if the file cannot be opened or its header is not valid.
+///
+/// # Example
+///
+/// ```no_run
+/// use audio_samples_io::open_streamed_any;
+/// use audio_samples_io::traits::{AudioStreamRead, AudioStreamReader};
+/// use audio_samples::{AudioSamples, nzu};
+/// use std::num::NonZeroU32;
+///
+/// let mut stream = open_streamed_any("audio.aiff")?;
+/// let channels = NonZeroU32::new(u32::from(AudioStreamReader::num_channels(&stream))).ok_or("no channels")?;
+/// let sample_rate = NonZeroU32::new(AudioStreamReader::sample_rate(&stream)).ok_or("no sample rate")?;
+/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(1024), sample_rate);
+/// while stream.read_frames_into(&mut buffer, nzu!(1024))? > 0 {
+///     // Process buffer...
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+pub fn open_streamed_any<P>(fp: P) -> AudioIOResult<StreamedAudioReader<BufReader<File>>>
+where
+    P: AsRef<Path>,
+{
+    let path = fp.as_ref();
+
+    match FileType::detect(path) {
+        FileType::WAV => {
+            #[cfg(not(feature = "wav"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'wav' feature must be enabled for WAV streaming",
+            ));
+
+            #[cfg(feature = "wav")]
+            Ok(StreamedAudioReader::Wav(open_streamed(path)?))
+        },
+        FileType::FLAC => {
+            #[cfg(not(feature = "flac"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'flac' feature must be enabled for FLAC streaming",
+            ));
+
+            #[cfg(feature = "flac")]
+            Ok(StreamedAudioReader::Flac(open_streamed_flac(path)?))
+        },
+        FileType::AIFF => {
+            #[cfg(not(feature = "aiff"))]
+            return Err(crate::error::AudioIOError::missing_feature(
+                "'aiff' feature must be enabled for AIFF streaming",
+            ));
+
+            #[cfg(feature = "aiff")]
+            {
+                let reader = BufReader::new(File::open(path)?);
+                Ok(StreamedAudioReader::Aiff(aiff::StreamedAiffFile::new_with_path(
+                    reader,
+                    path.to_path_buf(),
+                )?))
+            }
+        },
+        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+            "Unsupported file format for streaming: {other:?}"
+        ))),
+    }
+}
+
 /// Open an audio file for streaming reads, returning a trait object.
 ///
-/// This function returns a `Box<dyn AudioStreamReader>` which provides
-/// format-agnostic streaming access. Use this when you need to work with
-/// multiple formats through a unified interface.
-///
-/// For format-specific access with full functionality (including generic
+/// This function returns a `Box<dyn AudioStreamReader>`, which gives the position, the format
+/// and seeking for any supported format. A trait object cannot decode samples, because
+/// `read_frames_into` is generic over the sample type. To read samples from any format, use
 #[cfg_attr(
-    feature = "wav",
-    doc = r#" `read_frames_into<T>()`), use [`open_streamed()`] or [`open_streamed_reader()`]"#
+    any(feature = "wav", feature = "flac", feature = "aiff"),
+    doc = r#" [`open_streamed_any`], which opens the same files as a [`StreamedAudioReader`]."#
 )]
 #[cfg_attr(
-    not(feature = "wav"),
-    doc = r#" `read_frames_into<T>()`), use `open_streamed()` or `open_streamed_reader()` (requires the `wav` feature)"#
+    not(any(feature = "wav", feature = "flac", feature = "aiff")),
+    doc = r#" `open_streamed_any` (requires a format feature)."#
 )]
-/// which return concrete types.
 ///
 /// # Example
 ///
@@ -701,51 +784,16 @@ pub fn open_streamed_dyn<P>(fp: P) -> AudioIOResult<Box<dyn AudioStreamReader>>
 where
     P: AsRef<Path>,
 {
-    let path = fp.as_ref();
+    #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
+    {
+        Ok(Box::new(open_streamed_any(fp)?))
+    }
 
-    match FileType::detect(path) {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled for WAV streaming",
-            ));
-
-            #[cfg(feature = "wav")]
-            {
-                let file = File::open(path)?;
-                let reader = BufReader::new(file);
-                let streamed = StreamedWavFile::new_with_path(reader, path.to_path_buf())?;
-                Ok(Box::new(streamed))
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled for FLAC streaming",
-            ));
-
-            #[cfg(feature = "flac")]
-            {
-                let file = File::open(path)?;
-                let reader = BufReader::new(file);
-                let streamed = StreamedFlacFile::new_with_path(reader, path.to_path_buf())?;
-                Ok(Box::new(streamed))
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled for AIFF streaming",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                let file = File::open(path)?;
-                let reader = BufReader::new(file);
-                let streamed = aiff::StreamedAiffFile::new_with_path(reader, path.to_path_buf())?;
-                Ok(Box::new(streamed))
-            }
-        },
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff")))]
+    match FileType::detect(fp.as_ref()) {
+        FileType::WAV | FileType::FLAC | FileType::AIFF => Err(crate::error::AudioIOError::missing_feature(
+            "the 'wav', 'flac' or 'aiff' feature must be enabled for streaming",
+        )),
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for streaming: {other:?}"
         ))),

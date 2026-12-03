@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- `open_streamed_any` opens a WAV, FLAC or AIFF file for streaming and returns a `StreamedAudioReader`. The reader implements `AudioStreamReader`, `AudioStreamRead` and `AudioFileMetadata`, so one code path can seek in and read samples from any of the three formats. `open_streamed_dyn` returns the same reader as a `Box<dyn AudioStreamReader>`, which can seek but cannot read samples.
+
 ### Fixed
 - WAV: `WavFile::open` rejected files larger than 2 GiB.
 - `open_streamed_dyn` opens AIFF files.

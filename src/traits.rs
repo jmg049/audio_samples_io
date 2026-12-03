@@ -31,6 +31,8 @@ use crate::{
 /// Marker trait for audio info structs
 pub trait AudioInfoMarker {}
 
+impl AudioInfoMarker for Box<dyn AudioInfoMarker + '_> {}
+
 pub trait SpecificAudioInfo: Debug + Display + Send + Sync {
     /// Get the specific audio info as a trait object allocated on the heap
     fn specific_info(&self) -> impl AudioInfoMarker;
