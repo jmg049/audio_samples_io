@@ -234,6 +234,45 @@ fn streamed_writer_matches_whole_file_writer() {
     assert_eq!(bytes, expected);
 }
 
+/// A writer that holds what is written until `flush` moves it to `flushed`.
+struct HoldUntilFlush {
+    held: Vec<u8>,
+    flushed: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+}
+
+impl std::io::Write for HoldUntilFlush {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.held.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushed.borrow_mut().append(&mut self.held);
+        Ok(())
+    }
+}
+
+/// `flush` reaches the writer, and the finished file is the same as one written without
+/// flushes.
+#[test]
+fn streamed_writer_flush_reaches_the_writer() {
+    let audio = tone(48_000, 1, 10_000);
+    let flushed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = HoldUntilFlush {
+        held: Vec::new(),
+        flushed: flushed.clone(),
+    };
+    let mut writer = StreamedOpusWriter::new(sink, 1, 48_000).expect("writer");
+    writer.write_frames(&audio).expect("write");
+    assert!(flushed.borrow().is_empty());
+    writer.flush().expect("flush");
+    assert!(flushed.borrow().starts_with(b"OggS"), "the headers reached the writer");
+    writer.finalize().expect("finalize");
+    writer.flush().expect("flush after finalize does nothing");
+    drop(writer);
+    assert_eq!(*flushed.borrow(), encode(&audio));
+}
+
 #[test]
 fn format_independent_streaming_handles_opus() {
     let dir = tempfile::tempdir().expect("temp dir");

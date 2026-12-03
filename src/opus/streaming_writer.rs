@@ -21,8 +21,9 @@ use crate::{
 /// frames written.
 ///
 /// It takes 48 kHz audio with one or two channels; see the [module docs](super).
-/// [`flush`](AudioStreamWriter::flush) does nothing: the encoder gives no access to the
-/// writer until `finalize`, which flushes it.
+/// [`flush`](AudioStreamWriter::flush) writes out any page bytes left from a failed write and
+/// flushes the writer. It does not end the page being filled or encode a partial 20 ms frame,
+/// so the file is the same whether or not flushes are made.
 pub struct StreamedOpusWriter<W>
 where
     W: Write,
@@ -86,8 +87,12 @@ impl<W> AudioStreamWriter for StreamedOpusWriter<W>
 where
     W: Write,
 {
+    /// Flushes the writer. After `finalize`, which flushes it, this does nothing.
     fn flush(&mut self) -> AudioIOResult<()> {
-        Ok(())
+        match self.encoder.as_mut() {
+            Some(encoder) => encoder.flush().map_err(opus_error),
+            None => Ok(()),
+        }
     }
 
     fn finalize(&mut self) -> AudioIOResult<()> {
