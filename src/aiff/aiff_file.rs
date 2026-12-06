@@ -75,6 +75,27 @@ pub(crate) fn resolve_encoding(
     }
 }
 
+/// Checks that a frame of `channels` samples of `sample_type` and its byte rate fit the fields
+/// [`BaseAudioInfo`] reports them in, so `base_info` can compute them without overflow.
+pub(crate) fn check_frame_size(
+    channels: u16,
+    sample_type: ValidatedSampleType,
+    sample_rate: NonZeroU32,
+) -> AudioIOResult<()> {
+    let block_align = u32::from(channels) * sample_type.bytes_per_sample().get() as u32;
+    if block_align > u32::from(u16::MAX) || u64::from(block_align) * u64::from(sample_rate.get()) > u64::from(u32::MAX)
+    {
+        return Err(AudioIOError::corrupted_data_simple(
+            "Invalid COMM chunk",
+            format!(
+                "{channels} channels of {sample_type:?} at {} Hz give a frame or byte rate too large for any AIFF file",
+                sample_rate.get()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Decodes one big-endian AIFF sample (as found in `SSND`) to `T`. Shared by
 /// [`AiffFile`] and [`crate::aiff::streaming::StreamedAiffFile`].
 pub(crate) fn decode_sample_be<T>(sample: &[u8], encoding: SoundEncoding, sample_type: ValidatedSampleType) -> T
@@ -265,6 +286,7 @@ impl<'a> AiffFile<'a> {
         })?;
 
         let (encoding, sample_type) = resolve_encoding(&compression, bits_per_sample)?;
+        check_frame_size(channels, sample_type, sample_rate)?;
 
         // Clamp the frame count to the bytes actually present, mirroring the
         // WAV reader's tolerance of over-declared headers.
@@ -364,6 +386,7 @@ impl<'a> AudioFileMetadata for AiffFile<'a> {
 
     fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
         let bytes_per_sample = self.sample_type.bytes_per_sample().get() as u16;
+        // `check_frame_size` proved at parse time that neither product overflows.
         let block_align = self.channels * bytes_per_sample;
         let byte_rate = self.sample_rate.get() * block_align as u32;
         let duration = Duration::from_secs_f64(self.num_frames as f64 / self.sample_rate.get() as f64);
@@ -484,8 +507,18 @@ where
 {
     use std::any::TypeId;
 
-    let channels = audio.num_channels().get() as u16;
+    let channels = u16::try_from(audio.num_channels().get()).map_err(|_| {
+        AudioIOError::unsupported_format(format!(
+            "An AIFF file holds at most 65535 channels; the audio has {}",
+            audio.num_channels()
+        ))
+    })?;
     let frames = audio.samples_per_channel().get();
+    let frames_u32 = u32::try_from(frames).map_err(|_| {
+        AudioIOError::unsupported_format(format!(
+            "An AIFF file holds at most 2^32 - 1 frames; the audio has {frames}"
+        ))
+    })?;
     let sample_rate = audio.sample_rate().get();
 
     let t = TypeId::of::<T>();
@@ -508,16 +541,11 @@ where
     };
 
     let bytes_per_sample = sample_type.bytes_per_sample().get();
-    let data_size = frames * channels as usize * bytes_per_sample;
+    // At most 2^32 frames of 65535 channels of 8 bytes: no overflow in 64 bits, and
+    // `write_aiff_header` refuses sizes past 4 GiB.
+    let data_size = (frames as u64 * u64::from(channels) * bytes_per_sample as u64) as usize;
     let ssnd_pad = data_size & 1;
-    write_aiff_header(
-        &mut writer,
-        channels,
-        frames as u32,
-        sample_rate,
-        sample_type,
-        data_size,
-    )?;
+    write_aiff_header(&mut writer, channels, frames_u32, sample_rate, sample_type, data_size)?;
 
     // Serialise big-endian frame by frame through a fixed buffer, so no copy of the signal is made.
     const TILE_BYTES: usize = 8 * 1024;
@@ -588,11 +616,17 @@ pub(crate) fn write_aiff_header<W: std::io::Write>(
     // AIFF-C is only needed for float payloads; integer audio stays plain AIFF
     // for maximum compatibility with older readers.
     let comm_body_len: u32 = if is_float { 18 + 4 + 2 } else { 18 }; // + compression code + empty pstring
-    let ssnd_body_len = 8 + data_size;
-    let form_size = layout.len as usize - 8 + data_size + (data_size & 1);
+    let ssnd_body_len = 8 + data_size as u64;
+    let form_size = layout.len - 8 + data_size as u64 + (data_size as u64 & 1);
+    let (Ok(form_size), Ok(ssnd_body_len)) = (u32::try_from(form_size), u32::try_from(ssnd_body_len)) else {
+        return Err(AudioIOError::unsupported_format(format!(
+            "An AIFF file holds at most 4 GiB; this one would take {} bytes",
+            form_size + 8
+        )));
+    };
 
     writer.write_all(b"FORM")?;
-    writer.write_all(&(form_size as u32).to_be_bytes())?;
+    writer.write_all(&form_size.to_be_bytes())?;
     writer.write_all(if is_float { b"AIFC" } else { b"AIFF" })?;
 
     if is_float {
@@ -613,7 +647,7 @@ pub(crate) fn write_aiff_header<W: std::io::Write>(
     }
 
     writer.write_all(b"SSND")?;
-    writer.write_all(&(ssnd_body_len as u32).to_be_bytes())?;
+    writer.write_all(&ssnd_body_len.to_be_bytes())?;
     writer.write_all(&0u32.to_be_bytes())?; // offset
     writer.write_all(&0u32.to_be_bytes())?; // blockSize
     Ok(())

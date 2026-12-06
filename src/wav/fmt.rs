@@ -358,16 +358,16 @@ impl<'a> FmtChunk<'a> {
         let bytes_per_sample = bits_per_sample / 8;
 
         // Validate block_align = channels * bytes_per_sample
-        let expected_block_align = channels * bytes_per_sample;
-        if block_align != expected_block_align {
+        let expected_block_align = u32::from(channels) * u32::from(bytes_per_sample);
+        if u32::from(block_align) != expected_block_align {
             return Err(WavError::invalid_format(format!(
                 "Block align {block_align} does not match expected {expected_block_align} (channels {channels} * bytes_per_sample {bytes_per_sample})"
             )));
         }
 
         // Validate byte_rate = sample_rate * block_align
-        let expected_byte_rate = sample_rate * block_align as u32;
-        if byte_rate != expected_byte_rate {
+        let expected_byte_rate = u64::from(sample_rate) * u64::from(block_align);
+        if u64::from(byte_rate) != expected_byte_rate {
             return Err(WavError::invalid_format(format!(
                 "Byte rate {byte_rate} does not match expected {expected_byte_rate} (sample_rate {sample_rate} * block_align {block_align})"
             )));

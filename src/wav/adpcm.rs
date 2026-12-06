@@ -57,7 +57,7 @@ fn samples_per_block(fmt: &FmtChunk<'_>) -> Option<usize> {
 /// Counts whole blocks only (a ragged trailing block is dropped), so this matches the length of
 /// the vector returned by [`decode`] exactly.
 pub fn decoded_sample_count(fmt: &FmtChunk<'_>, data_len: usize) -> usize {
-    AdpcmDecoder::new(fmt).map_or(0, |d| d.decoded_frames(data_len) * d.channels)
+    AdpcmDecoder::new(fmt).map_or(0, |d| d.decoded_frames(data_len).saturating_mul(d.channels))
 }
 
 /// Decode an ADPCM `data` chunk to interleaved 16-bit linear PCM.
@@ -176,7 +176,7 @@ impl AdpcmDecoder {
 
     /// Frames that `data_len` bytes of blocks decode to. A block cut short holds none.
     pub(crate) const fn decoded_frames(&self, data_len: usize) -> usize {
-        data_len / self.block_align * self.frames_per_block
+        (data_len / self.block_align).saturating_mul(self.frames_per_block)
     }
 
     /// Decode one whole block of [`block_align`](Self::block_align) bytes, appending

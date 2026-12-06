@@ -300,7 +300,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
         // that declares the 0xFFFFFFFF size placeholder can be resolved
         if is_rf64 && id == DS64_CHUNK {
             let body_start = offset + 8;
-            let body_end = body_start + size;
+            let body_end = body_start.saturating_add(size);
 
             if !extend_header(reader, &mut header_buf, body_end)? {
                 return Err(AudioIOError::corrupted_data(
@@ -316,7 +316,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
         // Handle fmt chunk - need to read its content
         if id == FMT_CHUNK {
             let fmt_start = offset + 8;
-            let fmt_end = fmt_start + size;
+            let fmt_end = fmt_start.saturating_add(size);
 
             // Ensure we have the fmt data in buffer
             if !extend_header(reader, &mut header_buf, fmt_end)? {
@@ -543,12 +543,15 @@ where
             Some(adpcm) => {
                 let frames_per_block = adpcm.decoder.frames_per_block();
                 let block = frame / frames_per_block;
-                let byte_offset = block as u64 * adpcm.decoder.block_align() as u64;
+                let byte_offset = (block as u64).checked_mul(adpcm.decoder.block_align() as u64);
                 (byte_offset, Some((block, frame % frames_per_block)))
             },
-            None => (frame as u64 * self.block_align as u64, None),
+            None => ((frame as u64).checked_mul(u64::from(self.block_align)), None),
         };
-        self.reader.seek(SeekFrom::Start(self.data_offset + byte_offset))?;
+        let position = byte_offset
+            .and_then(|offset| self.data_offset.checked_add(offset))
+            .ok_or_else(|| AudioIOError::SeekError(format!("Frame {frame} lies beyond any possible file size")))?;
+        self.reader.seek(SeekFrom::Start(position))?;
         self.leftover.clear();
         if let (Some(adpcm), Some((block, skip))) = (self.adpcm.as_deref_mut(), adpcm_position) {
             adpcm.decoded.clear();

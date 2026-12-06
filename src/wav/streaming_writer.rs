@@ -143,7 +143,7 @@ where
         }
 
         let bytes_per_sample = sample_type.bytes_per_sample().get() as u16;
-        let block_align = channels * bytes_per_sample;
+        let (block_align, _) = crate::wav::header::block_align_and_byte_rate(channels, bytes_per_sample, sample_rate)?;
 
         // Determine format parameters
         let use_extensible = Self::needs_extensible_format(channels, sample_type);
@@ -202,8 +202,8 @@ where
         let format_code = Self::sample_type_to_format(sample_type);
         let bits_per_sample = sample_type.bits_per_sample();
         let bytes_per_sample = sample_type.bytes_per_sample().get() as u16;
-        let block_align = channels * bytes_per_sample;
-        let byte_rate = sample_rate * block_align as u32;
+        let (block_align, byte_rate) =
+            crate::wav::header::block_align_and_byte_rate(channels, bytes_per_sample, sample_rate)?;
 
         writer.write_all(b"fmt ")?;
         writer.write_all(&16u32.to_le_bytes())?; // Chunk size
@@ -227,8 +227,8 @@ where
         let format_code = Self::sample_type_to_format(sample_type);
         let bits_per_sample = sample_type.bits_per_sample();
         let bytes_per_sample = sample_type.bytes_per_sample().get() as u16;
-        let block_align = channels * bytes_per_sample;
-        let byte_rate = sample_rate * block_align as u32;
+        let (block_align, byte_rate) =
+            crate::wav::header::block_align_and_byte_rate(channels, bytes_per_sample, sample_rate)?;
 
         // Windows standard speaker position channel masks
         let channel_mask: u32 = match channels {

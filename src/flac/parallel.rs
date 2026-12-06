@@ -89,7 +89,16 @@ where
         let Some(found) = next_frame(data, data.len() / threads * t, info) else {
             return false;
         };
-        if found.0 > starts[starts.len() - 1].0 {
+        let Some(&(last_offset, last_sample)) = starts.last() else {
+            return false;
+        };
+        if found.0 > last_offset {
+            // The first sample comes from the frame header. Each range must start after the one
+            // before and inside the output, or two threads would write the same samples or one
+            // would write past `total`.
+            if found.1 <= last_sample || found.1 > total as u64 {
+                return false;
+            }
             starts.push(found);
         }
     }

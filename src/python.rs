@@ -407,6 +407,18 @@ where
         return None;
     }
     let frames = total_samples / channels;
+    // The array is allocated before any frame is decoded: a count larger than the frames can
+    // plausibly hold goes to the general path, which allocates as the frames prove themselves.
+    let (_, data_start) = flac.stream_parameters();
+    let frames_len = std::fs::metadata(path).map_or(0, |m| m.len().saturating_sub(data_start));
+    if frames
+        > crate::flac::flac_file::plausible_samples(
+            usize::try_from(frames_len).unwrap_or(usize::MAX),
+            info.channels as u8,
+        )
+    {
+        return None;
+    }
 
     let (array, data_ptr_usize) = new_output_array::<T>(py, channels, frames, false, 0);
     let decoded = py.detach(|| {
@@ -493,14 +505,16 @@ where
             use crate::traits::{AudioFile, AudioFileRead};
 
             let flac_file = FlacFile::open_with_options(path, OpenOptions::default())?;
-            let info = flac_file.base_info()?;
+            let mut info = flac_file.base_info()?;
             let channels = info.channels as usize;
-            let total_samples = info.total_samples;
-            let frames = total_samples / channels;
 
             // FLAC decode → planar layout: [ch0[0..frames], ch1[0..frames], ...]
-            // Stored as C-order Array2(channels, frames).
+            // Stored as C-order Array2(channels, frames). A stream cut short holds fewer frames
+            // than STREAMINFO says: the decoded samples count.
             let audio = flac_file.read::<T>()?.into_owned();
+            let frames = audio.samples_per_channel().get();
+            let total_samples = frames * channels;
+            info.total_samples = total_samples;
             let planar = audio.as_slice().ok_or_else(|| {
                 AudioIOError::corrupted_data_simple(
                     "FLAC decode produced non-contiguous data",

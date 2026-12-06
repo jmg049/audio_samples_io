@@ -9,12 +9,41 @@
 
 use std::io::Write;
 
-use crate::error::AudioIOResult;
+use crate::error::{AudioIOError, AudioIOResult};
 use crate::types::ValidatedSampleType;
 use crate::wav::FormatCode;
 
 /// Standard WAVE extensible sub-format GUID tail (`...-0000-0010-8000-00AA00389B71`).
 const SUBFORMAT_GUID_TAIL: [u8; 12] = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+
+/// The fmt chunk's block align and byte rate for `channels` samples of `bytes_per_sample` bytes
+/// at `sample_rate`, or an error when they do not fit its 16 and 32-bit fields.
+pub(crate) fn block_align_and_byte_rate(
+    channels: u16,
+    bytes_per_sample: u16,
+    sample_rate: u32,
+) -> AudioIOResult<(u16, u32)> {
+    let block_align = u16::try_from(u32::from(channels) * u32::from(bytes_per_sample));
+    let byte_rate = block_align
+        .ok()
+        .and_then(|b| u32::try_from(u64::from(b) * u64::from(sample_rate)).ok());
+    match (block_align, byte_rate) {
+        (Ok(block_align), Some(byte_rate)) => Ok((block_align, byte_rate)),
+        _ => Err(AudioIOError::unsupported_format(format!(
+            "A WAV fmt chunk cannot describe {channels} channels of {bytes_per_sample} bytes at {sample_rate} Hz: \
+             the frame size or byte rate is too large"
+        ))),
+    }
+}
+
+/// The audio's channel count as the 16-bit field of a WAV fmt chunk.
+pub(crate) fn wav_channels(channels: u32) -> AudioIOResult<u16> {
+    u16::try_from(channels).map_err(|_| {
+        AudioIOError::unsupported_format(format!(
+            "A WAV file holds at most 65535 channels; the audio has {channels}"
+        ))
+    })
+}
 
 /// True if the given format requires a `WAVE_FORMAT_EXTENSIBLE` fmt chunk.
 ///
@@ -42,15 +71,17 @@ pub const fn wav_header_len(channels: u16, sample_type: ValidatedSampleType) -> 
 
 /// Byte length of the raw audio payload for `total_frames` frames (excludes word-alignment pad).
 pub const fn wav_data_len(channels: u16, sample_type: ValidatedSampleType, total_frames: usize) -> usize {
-    total_frames * channels as usize * sample_type.bytes_per_sample().get()
+    total_frames
+        .saturating_mul(channels as usize)
+        .saturating_mul(sample_type.bytes_per_sample().get())
 }
 
 /// Exact total size of the finished WAV file in bytes, including header and the word-alignment
 /// pad byte appended after an odd-length data chunk.
 pub const fn wav_file_len(channels: u16, sample_type: ValidatedSampleType, total_frames: usize) -> usize {
     let data = wav_data_len(channels, sample_type, total_frames);
-    let padded = data + (data & 1);
-    wav_header_len(channels, sample_type) + padded
+    let padded = data.saturating_add(data & 1);
+    wav_header_len(channels, sample_type).saturating_add(padded)
 }
 
 /// Windows speaker-position channel mask for a given channel count (mono → FRONT_CENTER).
@@ -89,8 +120,7 @@ fn write_fmt_chunk<W: Write>(
 ) -> AudioIOResult<()> {
     let bits = sample_type.bits_per_sample().get() as u16;
     let bytes = sample_type.bytes_per_sample().get() as u16;
-    let block_align = channels * bytes;
-    let byte_rate = sample_rate * block_align as u32;
+    let (block_align, byte_rate) = block_align_and_byte_rate(channels, bytes, sample_rate)?;
     let fc = format_code(sample_type);
 
     if needs_extensible(channels, sample_type) {
@@ -134,9 +164,14 @@ pub fn build_wav_header(
     total_frames: usize,
 ) -> AudioIOResult<Vec<u8>> {
     let data_size = wav_data_len(channels, sample_type, total_frames);
-    let padded = data_size + (data_size & 1);
+    let padded = data_size.saturating_add(data_size & 1);
     let fmt_total = 8 + fmt_body_len(channels, sample_type);
-    let file_size = 4 + fmt_total + 8 + padded;
+    let file_size = padded.saturating_add(4 + fmt_total + 8);
+    if file_size > u32::MAX as usize {
+        return Err(AudioIOError::unsupported_format(format!(
+            "A WAV file holds at most 4 GiB; {total_frames} frames of {channels} channels would take more"
+        )));
+    }
 
     let mut header = Vec::with_capacity(wav_header_len(channels, sample_type));
     header.extend_from_slice(b"RIFF");

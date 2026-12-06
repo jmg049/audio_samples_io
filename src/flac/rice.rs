@@ -105,18 +105,12 @@ pub fn decode_residual(
     block_size: usize,
     predictor_order: usize,
 ) -> Result<Vec<i32>, FlacError> {
+    // First partition has (block_size / num_partitions) - predictor_order samples
+    // All other partitions have (block_size / num_partitions) samples
+    let partition_samples = checked_partition_samples(block_size, partition_order, predictor_order)?;
     let num_partitions = 1usize << partition_order;
     let param_bits = method.param_bits();
     let escape_code = method.escape_code();
-
-    // Calculate samples per partition
-    // First partition has (block_size / num_partitions) - predictor_order samples
-    // All other partitions have (block_size / num_partitions) samples
-    let partition_samples = block_size / num_partitions;
-
-    if partition_samples < predictor_order {
-        return Err(FlacError::RicePartitionOverflow);
-    }
 
     let total_residuals = block_size - predictor_order;
     let mut residuals = Vec::with_capacity(total_residuals);
@@ -186,6 +180,21 @@ pub fn decode_residual(
     Ok(residuals)
 }
 
+/// The samples per partition, once the block size and partitioning are known to be valid: the
+/// residual decoders write through raw pointers into a buffer of `block_size - predictor_order`.
+fn checked_partition_samples(
+    block_size: usize,
+    partition_order: u8,
+    predictor_order: usize,
+) -> Result<usize, FlacError> {
+    if block_size > 65_536 {
+        return Err(FlacError::InvalidBlockSize {
+            size: u32::try_from(block_size).unwrap_or(u32::MAX),
+        });
+    }
+    crate::flac::subframe::residual_partition_samples(block_size, partition_order, predictor_order)
+}
+
 /// Decode Rice-coded residuals into an existing buffer (zero-allocation path).
 ///
 /// Clears `out`, reserves capacity, then fills it in-place using the same
@@ -199,15 +208,10 @@ pub fn decode_residual_into(
     predictor_order: usize,
     out: &mut Vec<i32>,
 ) -> Result<(), FlacError> {
+    let partition_samples = checked_partition_samples(block_size, partition_order, predictor_order)?;
     let num_partitions = 1usize << partition_order;
     let param_bits = method.param_bits();
     let escape_code = method.escape_code();
-
-    let partition_samples = block_size / num_partitions;
-
-    if partition_samples < predictor_order {
-        return Err(FlacError::RicePartitionOverflow);
-    }
 
     let total_residuals = block_size - predictor_order;
     out.clear();

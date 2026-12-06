@@ -192,17 +192,26 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
 
             let block_type = MetadataBlockType::from_byte(block_type_byte);
 
-            // Read the block body.
-            let mut body = vec![0u8; block_size];
-            reader.read_exact(&mut body).map_err(|_| {
-                AudioIOError::corrupted_data_simple(
+            // Read the block body. Only STREAMINFO is kept; `take` grows the buffer only as bytes
+            // arrive, whatever size a damaged header claims.
+            let mut body = Vec::new();
+            let got = if block_type == MetadataBlockType::StreamInfo {
+                std::io::Read::read_to_end(
+                    &mut std::io::Read::take(std::io::Read::by_ref(&mut reader), block_size as u64),
+                    &mut body,
+                )? as u64
+            } else {
+                std::io::copy(
+                    &mut std::io::Read::take(std::io::Read::by_ref(&mut reader), block_size as u64),
+                    &mut std::io::sink(),
+                )?
+            };
+            if got < block_size as u64 {
+                return Err(AudioIOError::corrupted_data_simple(
                     "Truncated FLAC metadata block body",
-                    format!(
-                        "Block type {:?} claimed {} bytes but stream ended early",
-                        block_type, block_size
-                    ),
-                )
-            })?;
+                    format!("Block type {block_type:?} claimed {block_size} bytes but stream ended early"),
+                ));
+            }
             bytes_read += block_size as u64;
 
             // Parse STREAMINFO (block type 0).
@@ -236,10 +245,9 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
 
         // Choose read buffer capacity: at least two frames, so that a frame found in the buffer
         // is whole; 64 KiB when max_frame_size is unknown (0).
-        let buf_cap = if stream_info.max_frame_size == 0 {
-            65536
-        } else {
-            32768_usize.max(stream_info.max_frame_size as usize * 2)
+        let buf_cap = match stream_info.frame_size_bound() {
+            0 => 65536,
+            max => 32768_usize.max(max * 2),
         };
 
         // Allocated when the first frame is decoded: a reader may only want the metadata.
@@ -345,7 +353,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         loop {
             // Refill before a frame might be cut off: decoding half a frame and retrying costs
             // more than moving a few bytes. Without a known frame size, at least the sync code.
-            let wanted = (self.stream_info.max_frame_size as usize).max(2);
+            let wanted = self.stream_info.frame_size_bound().max(2);
             if self.buf_end - self.buf_start < wanted && !self.reader_exhausted {
                 self.refill_buf()?;
             }
@@ -562,9 +570,9 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
         let end = self.reader.seek(SeekFrom::End(0)).map_err(AudioIOError::from)?;
         let audio_len = end.saturating_sub(self.audio_data_start);
         // At least two of the largest frames; when that size is unknown, 1 MiB, then larger.
-        let mut window = match self.stream_info.max_frame_size {
+        let mut window = match self.stream_info.frame_size_bound() {
             0 => 1 << 20,
-            max => 2 * u64::from(max),
+            max => 2 * max as u64,
         }
         .max(64 * 1024);
         let found = loop {
@@ -641,7 +649,7 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
         let bits = self.stream_info.bits_per_sample;
         let block = u64::from(self.stream_info.max_block_size.max(1));
         let min_block = u32::from(self.stream_info.min_block_size);
-        let probe_len = 16384usize.max(self.stream_info.max_frame_size as usize * 2);
+        let probe_len = 16384usize.max(self.stream_info.frame_size_bound() * 2);
         let mut probe = vec![0u8; probe_len];
         let mut hi = self.reader.seek(SeekFrom::End(0)).map_err(AudioIOError::from)?;
         let mut hi_sample = self.total_frames as u64;

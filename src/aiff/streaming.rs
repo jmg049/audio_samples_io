@@ -23,7 +23,9 @@ use audio_samples::{AudioSamples, traits::StandardSample};
 
 use crate::{
     ReadSeek,
-    aiff::aiff_file::{AiffFileInfo, SoundEncoding, be_u16, be_u32, decode_sample_be, resolve_encoding},
+    aiff::aiff_file::{
+        AiffFileInfo, SoundEncoding, be_u16, be_u32, check_frame_size, decode_sample_be, resolve_encoding,
+    },
     aiff::extended::decode_extended,
     error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
     fastio::{extend_header, read_whole_frames},
@@ -153,7 +155,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
         available_chunks.push(id);
 
         if &id == b"COMM" {
-            let comm_end = body_start + declared.max(18);
+            let comm_end = body_start.saturating_add(declared.max(18));
             if !extend_header(reader, &mut header_buf, comm_end)? {
                 return Err(AudioIOError::corrupted_data(
                     "Unexpected EOF reading COMM chunk",
@@ -208,8 +210,8 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
             break;
         }
 
-        let padded = declared + (declared & 1); // IFF chunks are word-aligned
-        offset = body_start + padded;
+        let padded = declared.saturating_add(declared & 1); // IFF chunks are word-aligned
+        offset = body_start.saturating_add(padded);
     }
 
     let (channels, num_frames, bits_per_sample, rate, compression) = comm.ok_or_else(|| {
@@ -238,6 +240,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
     })?;
 
     let (encoding, sample_type) = resolve_encoding(&compression, bits_per_sample)?;
+    check_frame_size(channels, sample_type, sample_rate)?;
 
     let overshoot = header_buf
         .get(sound_data_offset as usize..)
@@ -530,6 +533,7 @@ impl<R: std::io::Read> AudioFileMetadata for StreamedAiffFile<R> {
 
     fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
         let bytes_per_sample = self.sample_type.bytes_per_sample().get() as u16;
+        // `check_frame_size` proved at parse time that neither product overflows.
         let block_align = self.channels * bytes_per_sample;
         let byte_rate = self.sample_rate.get() * block_align as u32;
         let duration = Duration::from_secs_f64(self.total_frames as f64 / self.sample_rate.get() as f64);
@@ -541,7 +545,7 @@ impl<R: std::io::Read> AudioFileMetadata for StreamedAiffFile<R> {
             bytes_per_sample,
             byte_rate,
             block_align,
-            self.total_frames * self.channels as usize,
+            self.total_frames.saturating_mul(self.channels as usize),
             duration,
             FileType::AIFF,
             self.sample_type.into(),

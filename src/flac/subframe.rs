@@ -94,9 +94,13 @@ impl SubframeHeader {
         // Wasted bits flag
         let has_wasted = reader.read_bit()?;
         let wasted_bits = if has_wasted {
-            // Read unary-coded wasted bits count (k+1 where k is the count of 0s)
-            let k = reader.read_unary()? as u8;
-            k + 1
+            // Read unary-coded wasted bits count (k+1 where k is the count of 0s). No sample
+            // has more than 32 bits.
+            let k = reader.read_unary()?;
+            if k >= 32 {
+                return Err(FlacError::ExcessiveWastedBits);
+            }
+            k as u8 + 1
         } else {
             0
         };
@@ -125,6 +129,47 @@ impl SubframeHeader {
     }
 }
 
+/// The bits each sample is stored in once `wasted_bits` low zero bits are left out.
+fn effective_bits(bits_per_sample: u8, wasted_bits: u8) -> Result<u8, FlacError> {
+    match bits_per_sample.checked_sub(wasted_bits) {
+        Some(bits) if bits > 0 => Ok(bits),
+        _ => Err(FlacError::ExcessiveWastedBits),
+    }
+}
+
+/// A FLAC block holds at most 65536 samples per channel.
+fn check_partitioning_possible(block_size: usize) -> Result<(), FlacError> {
+    if block_size > 65_536 {
+        return Err(FlacError::InvalidBlockSize {
+            size: u32::try_from(block_size).unwrap_or(u32::MAX),
+        });
+    }
+    Ok(())
+}
+
+/// The samples in each residual partition of a block of `block_size` samples split into
+/// `2^partition_order` partitions after `order` warm-up samples. The partitions must divide the
+/// block evenly and the first must hold the warm-up samples, so that every subframe decodes to
+/// exactly `block_size` samples.
+pub(crate) fn residual_partition_samples(
+    block_size: usize,
+    partition_order: u8,
+    order: usize,
+) -> Result<usize, FlacError> {
+    if partition_order > 15 {
+        return Err(FlacError::InvalidRicePartitionOrder {
+            order: partition_order,
+            max: 15,
+        });
+    }
+    let partitions = 1usize << partition_order;
+    let partition_samples = block_size / partitions;
+    if partition_samples * partitions != block_size || partition_samples < order {
+        return Err(FlacError::RicePartitionOverflow);
+    }
+    Ok(partition_samples)
+}
+
 /// Decode a complete subframe.
 ///
 /// # Arguments
@@ -135,7 +180,8 @@ pub fn decode_subframe(reader: &mut BitReader, block_size: usize, bits_per_sampl
     let header = SubframeHeader::decode(reader)?;
 
     // Adjust bits per sample for wasted bits
-    let effective_bits = bits_per_sample - header.wasted_bits;
+    let effective_bits = effective_bits(bits_per_sample, header.wasted_bits)?;
+    check_partitioning_possible(block_size)?;
 
     let mut samples = match header.subframe_type {
         SubframeType::Constant => decode_constant(reader, block_size, effective_bits)?,
@@ -271,7 +317,7 @@ pub(crate) fn decode_subframe_into(
     out: &mut Vec<i32>,
 ) -> Result<(), FlacError> {
     let header = SubframeHeader::decode(reader)?;
-    let effective_bits = bits_per_sample - header.wasted_bits;
+    let effective_bits = effective_bits(bits_per_sample, header.wasted_bits)?;
     let start = out.len(); // samples written by this call start here
 
     match header.subframe_type {
@@ -303,16 +349,13 @@ pub(crate) fn decode_subframe_into(
             // Decode residuals into the tail of `out`, after the warm-up samples just pushed,
             // writing into reserved capacity and extending `out`'s length as each partition is
             // decoded. The predictor is then restored in place.
+            let partition_samples = residual_partition_samples(block_size, partition_order, order)?;
             let res_count = block_size - order;
             let res_start = out.len();
             out.reserve(res_count);
             let num_partitions = 1usize << partition_order;
             let param_bits = method.param_bits();
             let escape_code = method.escape_code();
-            let partition_samples = block_size / num_partitions;
-            if partition_samples < order {
-                return Err(crate::flac::error::FlacError::RicePartitionOverflow);
-            }
             let ptr = out.as_mut_ptr();
             let mut write_idx = res_start;
             for partition in 0..num_partitions {
@@ -380,16 +423,13 @@ pub(crate) fn decode_subframe_into(
                 _ => return Err(FlacError::InvalidSubframeType(method_code)),
             };
             let partition_order = reader.read_bits(4)? as u8;
+            let partition_samples = residual_partition_samples(block_size, partition_order, order)?;
             let res_count = block_size - order;
             let res_start = out.len();
             out.reserve(res_count);
             let num_partitions = 1usize << partition_order;
             let param_bits = method.param_bits();
             let escape_code = method.escape_code();
-            let partition_samples = block_size / num_partitions;
-            if partition_samples < order {
-                return Err(crate::flac::error::FlacError::RicePartitionOverflow);
-            }
             let ptr = out.as_mut_ptr();
             let mut write_idx = res_start;
             for partition in 0..num_partitions {

@@ -62,7 +62,7 @@ impl Frame {
                 let left = iter.next().map(|s| s.samples).unwrap_or_default();
                 let side = iter.next().map(|s| s.samples).unwrap_or_default();
 
-                let right: Vec<i32> = left.iter().zip(side.iter()).map(|(&l, &s)| l - s).collect();
+                let right: Vec<i32> = left.iter().zip(side.iter()).map(|(&l, &s)| l.wrapping_sub(s)).collect();
                 vec![left, right]
             },
             ChannelAssignment::RightSide => {
@@ -72,7 +72,11 @@ impl Frame {
                 let side = iter.next().map(|s| s.samples).unwrap_or_default();
                 let right = iter.next().map(|s| s.samples).unwrap_or_default();
 
-                let left: Vec<i32> = side.iter().zip(right.iter()).map(|(&s, &r)| s + r).collect();
+                let left: Vec<i32> = side
+                    .iter()
+                    .zip(right.iter())
+                    .map(|(&s, &r)| s.wrapping_add(r))
+                    .collect();
                 vec![left, right]
             },
             ChannelAssignment::MidSide => {
@@ -87,8 +91,8 @@ impl Frame {
                 let mut right = Vec::with_capacity(block_size);
 
                 for (&m, &s) in mid.iter().zip(side.iter()) {
-                    let l = m + (s >> 1) + (s & 1);
-                    let r = l - s;
+                    let l = m.wrapping_add(s >> 1).wrapping_add(s & 1);
+                    let r = l.wrapping_sub(s);
                     left.push(l);
                     right.push(r);
                 }
@@ -172,6 +176,11 @@ pub fn decode_frame(
     } else {
         BITS_PER_SAMPLE_TABLE[sample_size_code as usize]
     };
+    // The side channel of a stereo pair takes one bit more, so the subframe decoders can rely on
+    // 1 to 33 bits.
+    if !(1..=32).contains(&bits_per_sample) {
+        return Err(FlacError::InvalidBitsPerSample { bits: bits_per_sample });
+    }
 
     // Read frame/sample number (UTF-8 coded)
     let frame_or_sample_number = reader.read_utf8_coded()?;
@@ -301,6 +310,11 @@ pub(crate) fn decode_frame_into_channels(
     } else {
         BITS_PER_SAMPLE_TABLE[sample_size_code as usize]
     };
+    // The side channel of a stereo pair takes one bit more, so the subframe decoders can rely on
+    // 1 to 33 bits.
+    if !(1..=32).contains(&bits_per_sample) {
+        return Err(FlacError::InvalidBitsPerSample { bits: bits_per_sample });
+    }
 
     let _frame_or_sample_number = reader.read_utf8_coded()?;
 
@@ -331,6 +345,12 @@ pub(crate) fn decode_frame_into_channels(
     }
 
     let num_channels = channel_assignment.channels() as usize;
+    // Every frame carries the stream's channels; the outputs are one per stream channel.
+    if num_channels != out_channels.len() {
+        return Err(FlacError::InvalidChannelCount {
+            channels: channel_assignment.channels(),
+        });
+    }
 
     match channel_assignment {
         ChannelAssignment::Independent(_) => {
@@ -347,7 +367,7 @@ pub(crate) fn decode_frame_into_channels(
             decode_subframe_into(&mut reader, block_size, bits_per_sample, &mut scratch.0)?;
             decode_subframe_into(&mut reader, block_size, bits_per_sample + 1, &mut scratch.1)?;
             for (s, &l) in scratch.1.iter_mut().zip(scratch.0.iter()) {
-                *s = l - *s;
+                *s = l.wrapping_sub(*s);
             }
             let (a, b) = out_channels.split_at_mut(1);
             a[0].extend_from_slice(&scratch.0);
@@ -361,7 +381,7 @@ pub(crate) fn decode_frame_into_channels(
             decode_subframe_into(&mut reader, block_size, bits_per_sample + 1, &mut scratch.0)?;
             decode_subframe_into(&mut reader, block_size, bits_per_sample, &mut scratch.1)?;
             for (s, &r) in scratch.0.iter_mut().zip(scratch.1.iter()) {
-                *s += r;
+                *s = s.wrapping_add(r);
             }
             let (a, b) = out_channels.split_at_mut(1);
             a[0].extend_from_slice(&scratch.0);
@@ -377,8 +397,8 @@ pub(crate) fn decode_frame_into_channels(
             for (m, s) in scratch.0.iter_mut().zip(scratch.1.iter_mut()) {
                 let mid = (*m << 1) | (*s & 1);
                 let side = *s;
-                *m = (mid + side) >> 1;
-                *s = (mid - side) >> 1;
+                *m = mid.wrapping_add(side) >> 1;
+                *s = mid.wrapping_sub(side) >> 1;
             }
             let (a, b) = out_channels.split_at_mut(1);
             a[0].extend_from_slice(&scratch.0);
@@ -450,6 +470,11 @@ pub(crate) fn decode_frame_into_scratch(
     } else {
         BITS_PER_SAMPLE_TABLE[sample_size_code as usize]
     };
+    // The side channel of a stereo pair takes one bit more, so the subframe decoders can rely on
+    // 1 to 33 bits.
+    if !(1..=32).contains(&bits_per_sample) {
+        return Err(FlacError::InvalidBitsPerSample { bits: bits_per_sample });
+    }
 
     let _frame_or_sample_number = reader.read_utf8_coded()?;
 
@@ -480,6 +505,12 @@ pub(crate) fn decode_frame_into_scratch(
     }
 
     let num_channels = channel_assignment.channels() as usize;
+    // Every frame carries the stream's channels; scratch holds one buffer per stream channel.
+    if num_channels != scratch.len() {
+        return Err(FlacError::InvalidChannelCount {
+            channels: channel_assignment.channels(),
+        });
+    }
 
     // Clear scratch for this frame (overwrite mode).
     for ch in scratch[..num_channels].iter_mut() {
@@ -498,7 +529,7 @@ pub(crate) fn decode_frame_into_scratch(
             decode_subframe_into(&mut reader, block_size, bits_per_sample + 1, &mut scratch[1])?;
             let (left, rest) = scratch.split_at_mut(1);
             for (s, &l) in rest[0].iter_mut().zip(left[0].iter()) {
-                *s = l - *s;
+                *s = l.wrapping_sub(*s);
             }
         },
         ChannelAssignment::RightSide => {
@@ -507,7 +538,7 @@ pub(crate) fn decode_frame_into_scratch(
             decode_subframe_into(&mut reader, block_size, bits_per_sample, &mut scratch[1])?;
             let (side, rest) = scratch.split_at_mut(1);
             for (s, &r) in side[0].iter_mut().zip(rest[0].iter()) {
-                *s += r;
+                *s = s.wrapping_add(r);
             }
         },
         ChannelAssignment::MidSide => {
@@ -517,8 +548,8 @@ pub(crate) fn decode_frame_into_scratch(
             for (m, s) in mid_slice[0].iter_mut().zip(side_slice[0].iter_mut()) {
                 let mid = (*m << 1) | (*s & 1);
                 let side = *s;
-                *m = (mid + side) >> 1;
-                *s = (mid - side) >> 1;
+                *m = mid.wrapping_add(side) >> 1;
+                *s = mid.wrapping_sub(side) >> 1;
             }
         },
     }

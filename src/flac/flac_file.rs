@@ -113,6 +113,15 @@ impl<'a> FlacFile<'a> {
         &self.stream_info
     }
 
+    /// Samples per channel to allocate for up front: the stated count, but no more than
+    /// [`plausible_samples`] for the size of the frames, so a header claiming billions of samples
+    /// allocates nothing the file has not shown it holds. Denser streams grow their buffers as
+    /// they decode.
+    fn capacity_hint(&self) -> usize {
+        let plausible = plausible_samples(self.audio_data().len(), self.stream_info.channels);
+        usize::try_from(self.total_samples).unwrap_or(usize::MAX).min(plausible)
+    }
+
     /// Get the audio frames data slice.
     fn audio_data(&self) -> &[u8] {
         &self.data_source.as_bytes()[self.audio_data_offset..]
@@ -124,11 +133,7 @@ impl<'a> FlacFile<'a> {
     /// and provides generic conversion via `read_samples<T>()`.
     fn decode_all_frames(&self) -> Result<DecodedAudio, FlacError> {
         let num_channels = self.stream_info.channels as usize;
-        let total_frames = if num_channels > 0 {
-            self.total_samples as usize
-        } else {
-            0
-        };
+        let total_frames = if num_channels > 0 { self.capacity_hint() } else { 0 };
 
         // Pre-allocate channel buffers
         let mut channels: Vec<Vec<i32>> = (0..num_channels).map(|_| Vec::with_capacity(total_frames)).collect();
@@ -179,16 +184,13 @@ impl<'a> FlacFile<'a> {
         ))
     }
 
-    /// Decode all frames into planar storage: channel `c` occupies
-    /// `out[c * total_spc .. (c + 1) * total_spc]`.
+    /// Decode all frames into planar storage, channel after channel, for a stream that
+    /// STREAMINFO says holds `total_spc` samples per channel.
     ///
-    /// Returns the samples per channel written, or `None` when the stream holds more
-    /// than STREAMINFO's `total_spc` (nothing beyond `out` is written).
-    ///
-    /// # Safety
-    ///
-    /// `out` must be valid for writes of `channels * total_spc` values of `T`.
-    pub(crate) unsafe fn decode_planar_into<T>(&self, out: *mut T, total_spc: usize) -> Result<Option<usize>, FlacError>
+    /// Returns the samples, or `None` when the stream holds more than `total_spc`. The buffer
+    /// starts at [`capacity_hint`](Self::capacity_hint) samples per channel and grows, as the
+    /// frames prove they hold more, up to `total_spc`.
+    fn decode_planar<T>(&self, total_spc: usize) -> Result<Option<Vec<T>>, FlacError>
     where
         T: StandardSample + 'static,
     {
@@ -204,11 +206,20 @@ impl<'a> FlacFile<'a> {
         let offset = self.audio_data_offset;
         let source = &self.data_source;
         let release = move |range: std::ops::Range<usize>| source.release(offset + range.start..offset + range.end);
-        // SAFETY: the caller's guarantee on `out` is the one this call needs.
-        if super::parallel::worth_decoding_in_parallel(data)
-            && unsafe { super::parallel::decode_planar_parallel(data, &self.stream_info, out, total_spc, &release) }
+
+        // Samples per channel the buffer has room for; channel `ch` starts at `ch * stride`.
+        let mut stride = self.capacity_hint().min(total_spc);
+        let mut planar: Vec<T> = Vec::with_capacity(num_channels * stride);
+        if stride == total_spc
+            && super::parallel::worth_decoding_in_parallel(data)
+            // SAFETY: the capacity holds `num_channels * total_spc` values.
+            && unsafe {
+                super::parallel::decode_planar_parallel(data, &self.stream_info, planar.as_mut_ptr(), total_spc, &release)
+            }
         {
-            return Ok(Some(total_spc));
+            // SAFETY: the parallel decoder wrote every sample of every channel.
+            unsafe { planar.set_len(num_channels * total_spc) };
+            return Ok(Some(planar));
         }
 
         let mut scratch: Vec<Vec<i32>> = (0..num_channels).map(|_| Vec::with_capacity(block_size_hint)).collect();
@@ -243,18 +254,39 @@ impl<'a> FlacFile<'a> {
                 &mut scratch,
             ) {
                 Ok(bytes_consumed) => {
+                    // Every channel of a decoded frame holds the same `block` samples.
                     let block = scratch[0].len();
                     if written + block > total_spc {
                         return Ok(None);
+                    }
+                    if written + block > stride {
+                        // The frames hold more than was set aside: move to a larger buffer.
+                        let grown = (2 * stride).max(written + block).min(total_spc);
+                        let mut larger: Vec<T> = Vec::with_capacity(num_channels * grown);
+                        for ch in 0..num_channels {
+                            // SAFETY: channel `ch` has `written` values at `ch * stride` in the
+                            // old buffer, and room for `grown >= written` at `ch * grown` in
+                            // the new one.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    planar.as_ptr().add(ch * stride),
+                                    larger.as_mut_ptr().add(ch * grown),
+                                    written,
+                                );
+                            }
+                        }
+                        planar = larger;
+                        stride = grown;
                     }
                     if offset - released >= RELEASE_BYTES {
                         release(released..offset);
                         released = offset;
                     }
+                    let out = planar.as_mut_ptr();
                     for (ch, samples) in scratch.iter().enumerate() {
-                        // SAFETY: `written + block <= total_spc`, so the range lies in
-                        // channel `ch`'s part of `out`.
-                        let dst = unsafe { out.add(ch * total_spc + written) };
+                        // SAFETY: `written + block <= stride`, so the range lies in
+                        // channel `ch`'s part of the buffer.
+                        let dst = unsafe { out.add(ch * stride + written) };
                         for (i, &s) in samples.iter().enumerate() {
                             unsafe { dst.add(i).write(convert(s)) };
                         }
@@ -269,7 +301,17 @@ impl<'a> FlacFile<'a> {
             }
         }
 
-        Ok(Some(written))
+        let p = planar.as_mut_ptr();
+        if written < stride {
+            // Fewer samples than room for: close the gaps between the channels.
+            for ch in 1..num_channels {
+                // SAFETY: both ranges lie inside the capacity and were written above.
+                unsafe { std::ptr::copy(p.add(ch * stride), p.add(ch * written), written) };
+            }
+        }
+        // SAFETY: the first `num_channels * written` values are initialised.
+        unsafe { planar.set_len(num_channels * written) };
+        Ok(Some(planar))
     }
 
     /// Decode all frames, converting directly to type T frame-by-frame.
@@ -284,7 +326,8 @@ impl<'a> FlacFile<'a> {
         use audio_samples::I24;
 
         let num_channels = self.stream_info.channels as usize;
-        let total_spc = self.total_samples as usize;
+        let claimed_spc = usize::try_from(self.total_samples).unwrap_or(usize::MAX);
+        let total_spc = self.capacity_hint();
         let bits = self.stream_info.bits_per_sample;
         let block_size_hint = self.stream_info.max_block_size as usize;
 
@@ -294,24 +337,11 @@ impl<'a> FlacFile<'a> {
 
         // The usual case: the sample count holds, and the frames are decoded straight into the
         // planar result. With no count, the frames are decoded one by one below.
-        let mut planar: Vec<T> = Vec::with_capacity(num_channels * total_spc);
-        // SAFETY: the capacity covers `num_channels * total_spc` values.
-        if total_spc > 0
-            && let Some(written) = unsafe { self.decode_planar_into(planar.as_mut_ptr(), total_spc)? }
+        if claimed_spc > 0
+            && let Some(planar) = self.decode_planar(claimed_spc)?
         {
-            let p = planar.as_mut_ptr();
-            if written < total_spc {
-                // A truncated stream: close the gaps between the channels.
-                for ch in 1..num_channels {
-                    // SAFETY: both ranges lie inside the capacity and were written above.
-                    unsafe { std::ptr::copy(p.add(ch * total_spc), p.add(ch * written), written) };
-                }
-            }
-            // SAFETY: the first `num_channels * written` values are initialised.
-            unsafe { planar.set_len(num_channels * written) };
             return Ok(planar);
         }
-        drop(planar);
 
         // Per-channel typed output: one Vec<T> per channel, capacity = total_spc.
         // Written frame by frame; flattened into planar layout at the end.
@@ -586,6 +616,14 @@ impl<'a> AudioFile for FlacFile<'a> {
     fn len(&self) -> u64 {
         self.data_source.len() as u64
     }
+}
+
+/// Samples per channel that `frames_len` bytes of FLAC frames hold at four samples per byte
+/// across the channels, plus one largest block. Music compresses to well under one sample per
+/// byte; only near-silence goes past this, and buffers for such streams grow as they decode.
+pub(crate) fn plausible_samples(frames_len: usize, channels: u8) -> usize {
+    const SAMPLES_PER_BYTE: usize = 4;
+    (frames_len.saturating_mul(SAMPLES_PER_BYTE) / usize::from(channels.max(1))).saturating_add(65_536)
 }
 
 /// The samples per channel in a stream whose STREAMINFO leaves the count out: the first sample

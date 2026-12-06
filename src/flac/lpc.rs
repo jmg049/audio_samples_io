@@ -695,14 +695,15 @@ pub fn find_best_fixed_order(samples: &[i32]) -> usize {
 /// Without `simd`: scalar f64 — LLVM can still auto-vectorize the inner loop
 /// with AVX2 VMULPD (unlike i64, which requires AVX-512DQ for vectorization).
 pub fn autocorrelation(samples: &[i32], max_order: usize) -> Vec<f64> {
+    // The kernels index `samples[i - lag]` with `lag < samples.len()`; a lag at or past the
+    // signal length has no products and is 0.
+    let usable = max_order.min(samples.len().saturating_sub(1));
     #[cfg(target_arch = "x86_64")]
-    {
-        autocorrelation_simd(samples, max_order)
-    }
+    let mut r = autocorrelation_simd(samples, usable);
     #[cfg(not(target_arch = "x86_64"))]
-    {
-        autocorrelation_scalar(samples, max_order)
-    }
+    let mut r = autocorrelation_scalar(samples, usable);
+    r.resize(max_order.saturating_add(1), 0.0);
+    r
 }
 
 /// AVX2 + FMA autocorrelation with 4-way unrolled inner loop.
@@ -1008,6 +1009,9 @@ pub fn compute_lpc_coefficients(samples: &[i32], order: usize) -> Result<Vec<f64
 /// - quantized_coeffs are scaled integer coefficients
 /// - shift is the number of bits to shift right after multiplication
 pub fn quantize_lpc_coefficients(coeffs: &[f64], precision: u8) -> Result<(Vec<i32>, i8), FlacError> {
+    if !(1..=15).contains(&precision) {
+        return Err(FlacError::InvalidQlpPrecision { precision });
+    }
     if coeffs.is_empty() {
         return Ok((vec![], 0));
     }

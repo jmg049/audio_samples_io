@@ -7,7 +7,7 @@
 use core::fmt::{Display, Formatter, Result as FmtResult};
 use std::collections::HashMap;
 
-use crate::error::{AudioIOError, AudioIOResult, ErrorPosition};
+use crate::error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at};
 use crate::flac::constants::{MD5_SIZE, STREAMINFO_SIZE};
 use crate::flac::error::FlacError;
 use crate::traits::AudioInfoMarker;
@@ -144,9 +144,9 @@ pub struct StreamInfo {
 impl StreamInfo {
     /// Parse STREAMINFO from exactly 34 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FlacError> {
-        if bytes.len() != STREAMINFO_SIZE {
-            return Err(FlacError::InvalidStreamInfoSize(bytes.len()));
-        }
+        let bytes: &[u8; STREAMINFO_SIZE] = bytes
+            .try_into()
+            .map_err(|_| FlacError::InvalidStreamInfoSize(bytes.len()))?;
 
         // Bytes 0-1: minimum block size
         let min_block_size = u16::from_be_bytes([bytes[0], bytes[1]]);
@@ -179,8 +179,9 @@ impl StreamInfo {
             | (bytes[17] as u64);
 
         // Bytes 18-33: MD5 signature
-        let mut md5_signature = [0u8; MD5_SIZE];
-        md5_signature.copy_from_slice(&bytes[18..34]);
+        let Some(&md5_signature) = bytes.last_chunk::<MD5_SIZE>() else {
+            return Err(FlacError::InvalidStreamInfoSize(bytes.len()));
+        };
 
         Ok(StreamInfo {
             min_block_size,
@@ -231,6 +232,15 @@ impl StreamInfo {
         bytes[18..34].copy_from_slice(&self.md5_signature);
 
         bytes
+    }
+
+    /// The largest frame size worth reserving buffer space for: STREAMINFO's maximum frame size,
+    /// but never more than any frame can take (65535 verbatim samples of 33 bits in 8 channels,
+    /// plus header and footer), so a damaged header cannot make a reader allocate megabytes for
+    /// nothing. 0 when STREAMINFO leaves the size out.
+    pub(crate) fn frame_size_bound(&self) -> usize {
+        const LARGEST_FRAME: usize = 65_535 * 8 * 33 / 8 + 64;
+        (self.max_frame_size as usize).min(LARGEST_FRAME)
     }
 
     /// Get the validated sample type for this stream.
@@ -339,6 +349,32 @@ impl SeekPoint {
     }
 }
 
+/// Reads the fields of a metadata block in order. Every read checks that the block holds the
+/// bytes, so a length field larger than the block is an error, never a panic.
+struct Fields<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Fields<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { rest: bytes }
+    }
+
+    /// The next `len` bytes.
+    fn take(&mut self, len: usize) -> Result<&'a [u8], FlacError> {
+        let (field, rest) = self.rest.split_at_checked(len).ok_or(FlacError::UnexpectedEof)?;
+        self.rest = rest;
+        Ok(field)
+    }
+
+    /// The next `N` bytes.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], FlacError> {
+        let (field, rest) = self.rest.split_first_chunk::<N>().ok_or(FlacError::UnexpectedEof)?;
+        self.rest = rest;
+        Ok(*field)
+    }
+}
+
 /// SEEKTABLE metadata block.
 #[derive(Debug, Clone, Default)]
 pub struct SeekTable {
@@ -354,16 +390,8 @@ impl SeekTable {
             });
         }
 
-        let num_points = bytes.len() / SeekPoint::SIZE;
-        let mut points = Vec::with_capacity(num_points);
-
-        for i in 0..num_points {
-            let start = i * SeekPoint::SIZE;
-            let point_bytes: &[u8; SeekPoint::SIZE] = bytes[start..start + SeekPoint::SIZE]
-                .try_into()
-                .map_err(|_| FlacError::UnexpectedEof)?;
-            points.push(SeekPoint::from_bytes(point_bytes));
-        }
+        let (chunks, _) = bytes.as_chunks::<{ SeekPoint::SIZE }>();
+        let points = chunks.iter().map(SeekPoint::from_bytes).collect();
 
         Ok(SeekTable { points })
     }
@@ -422,53 +450,23 @@ pub struct VorbisComment {
 impl VorbisComment {
     /// Parse a Vorbis comment block from bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FlacError> {
-        if bytes.len() < 8 {
-            return Err(FlacError::UnexpectedEof);
-        }
+        let mut cursor = Fields::new(bytes);
 
-        let mut pos = 0;
+        // Lengths are little-endian here, unlike the rest of FLAC.
+        let vendor_len = u32::from_le_bytes(cursor.array()?) as usize;
+        let vendor = String::from_utf8_lossy(cursor.take(vendor_len)?).to_string();
 
-        // Vendor string length (little-endian!)
-        let vendor_len = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-        pos += 4;
-
-        if pos + vendor_len > bytes.len() {
-            return Err(FlacError::UnexpectedEof);
-        }
-
-        let vendor = String::from_utf8_lossy(&bytes[pos..pos + vendor_len]).to_string();
-        pos += vendor_len;
-
-        if pos + 4 > bytes.len() {
-            return Err(FlacError::UnexpectedEof);
-        }
-
-        // Number of comments
-        let num_comments = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-        pos += 4;
+        let num_comments = u32::from_le_bytes(cursor.array()?) as usize;
 
         let mut comments: HashMap<String, Vec<String>> = HashMap::new();
 
         for _ in 0..num_comments {
-            if pos + 4 > bytes.len() {
-                return Err(FlacError::UnexpectedEof);
-            }
-
-            let comment_len = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-            pos += 4;
-
-            if pos + comment_len > bytes.len() {
-                return Err(FlacError::UnexpectedEof);
-            }
-
-            let comment = String::from_utf8_lossy(&bytes[pos..pos + comment_len]);
-            pos += comment_len;
+            let comment_len = u32::from_le_bytes(cursor.array()?) as usize;
+            let comment = String::from_utf8_lossy(cursor.take(comment_len)?);
 
             // Split on first '='
-            if let Some(eq_pos) = comment.find('=') {
-                let key = comment[..eq_pos].to_uppercase();
-                let value = comment[eq_pos + 1..].to_string();
-                comments.entry(key).or_default().push(value);
+            if let Some((key, value)) = comment.split_once('=') {
+                comments.entry(key.to_uppercase()).or_default().push(value.to_string());
             }
         }
 
@@ -617,64 +615,19 @@ pub struct Picture {
 impl Picture {
     /// Parse a picture block from bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FlacError> {
-        if bytes.len() < 32 {
-            return Err(FlacError::UnexpectedEof);
-        }
+        let mut cursor = Fields::new(bytes);
 
-        let mut pos = 0;
-
-        let picture_type = PictureType::from_u32(u32::from_be_bytes([
-            bytes[pos],
-            bytes[pos + 1],
-            bytes[pos + 2],
-            bytes[pos + 3],
-        ]));
-        pos += 4;
-
-        let mime_len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-        pos += 4;
-
-        if pos + mime_len > bytes.len() {
-            return Err(FlacError::UnexpectedEof);
-        }
-        let mime_type = String::from_utf8_lossy(&bytes[pos..pos + mime_len]).to_string();
-        pos += mime_len;
-
-        if pos + 4 > bytes.len() {
-            return Err(FlacError::UnexpectedEof);
-        }
-        let desc_len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-        pos += 4;
-
-        if pos + desc_len > bytes.len() {
-            return Err(FlacError::UnexpectedEof);
-        }
-        let description = String::from_utf8_lossy(&bytes[pos..pos + desc_len]).to_string();
-        pos += desc_len;
-
-        if pos + 20 > bytes.len() {
-            return Err(FlacError::UnexpectedEof);
-        }
-
-        let width = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
-        pos += 4;
-
-        let height = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
-        pos += 4;
-
-        let color_depth = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
-        pos += 4;
-
-        let num_colors = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
-        pos += 4;
-
-        let data_len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-        pos += 4;
-
-        if pos + data_len > bytes.len() {
-            return Err(FlacError::UnexpectedEof);
-        }
-        let data = bytes[pos..pos + data_len].to_vec();
+        let picture_type = PictureType::from_u32(u32::from_be_bytes(cursor.array()?));
+        let mime_len = u32::from_be_bytes(cursor.array()?) as usize;
+        let mime_type = String::from_utf8_lossy(cursor.take(mime_len)?).to_string();
+        let desc_len = u32::from_be_bytes(cursor.array()?) as usize;
+        let description = String::from_utf8_lossy(cursor.take(desc_len)?).to_string();
+        let width = u32::from_be_bytes(cursor.array()?);
+        let height = u32::from_be_bytes(cursor.array()?);
+        let color_depth = u32::from_be_bytes(cursor.array()?);
+        let num_colors = u32::from_be_bytes(cursor.array()?);
+        let data_len = u32::from_be_bytes(cursor.array()?) as usize;
+        let data = cursor.take(data_len)?.to_vec();
 
         Ok(Picture {
             picture_type,
@@ -734,14 +687,10 @@ impl MetadataBlock {
             MetadataBlockType::StreamInfo => Ok(MetadataBlock::StreamInfo(StreamInfo::from_bytes(data)?)),
             MetadataBlockType::Padding => Ok(MetadataBlock::Padding(data.len())),
             MetadataBlockType::Application => {
-                if data.len() < 4 {
-                    return Err(FlacError::UnexpectedEof);
-                }
-                let mut id = [0u8; 4];
-                id.copy_from_slice(&data[0..4]);
+                let (id, data) = data.split_first_chunk::<4>().ok_or(FlacError::UnexpectedEof)?;
                 Ok(MetadataBlock::Application {
-                    id,
-                    data: data[4..].to_vec(),
+                    id: *id,
+                    data: data.to_vec(),
                 })
             },
             MetadataBlockType::SeekTable => Ok(MetadataBlock::SeekTable(SeekTable::from_bytes(data)?)),
@@ -809,19 +758,9 @@ impl FlacMetadata {
         let mut stream_info: Option<StreamInfo> = None;
 
         loop {
-            if offset + 4 > data.len() {
-                return Err(AudioIOError::corrupted_data(
-                    "Unexpected end of metadata",
-                    "Not enough bytes for metadata block header",
-                    ErrorPosition::new(offset),
-                ));
-            }
-
-            let header_bytes: [u8; 4] = data[offset..offset + 4]
-                .try_into()
-                .map_err(|_| FlacError::UnexpectedEof)?;
+            let header_bytes: [u8; 4] = bytes_at(data, offset, "metadata block header")?;
             let header = MetadataBlockHeader::from_bytes(&header_bytes);
-            offset += 4;
+            let block_start = offset + 4;
 
             if header.length > 16 * 1024 * 1024 {
                 return Err(AudioIOError::from(FlacError::InvalidMetadataBlockSize {
@@ -829,21 +768,20 @@ impl FlacMetadata {
                 }));
             }
 
-            if offset + header.length as usize > data.len() {
+            let block_end = block_start + header.length as usize;
+            let Some(block_data) = data.get(block_start..block_end) else {
                 return Err(AudioIOError::corrupted_data(
                     "Metadata block extends beyond file",
                     format!(
                         "Block {} at offset {}, length {} exceeds file size {}",
                         header.block_type,
-                        offset - 4,
+                        offset,
                         header.length,
                         data.len()
                     ),
-                    ErrorPosition::new(offset - 4),
+                    ErrorPosition::new(offset),
                 ));
-            }
-
-            let block_data = &data[offset..offset + header.length as usize];
+            };
             let block = MetadataBlock::parse(&header, block_data).map_err(AudioIOError::from)?;
 
             if let MetadataBlock::StreamInfo(ref info) = block {
@@ -851,7 +789,7 @@ impl FlacMetadata {
             }
 
             blocks.push(block);
-            offset += header.length as usize;
+            offset = block_end;
 
             if header.is_last {
                 break;

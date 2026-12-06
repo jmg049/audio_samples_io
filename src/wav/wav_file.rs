@@ -1045,8 +1045,8 @@ where
         sample_type_to_format(sample_type).ok_or(AudioIOError::WavError(WavError::UnsupportedSampleType))?;
     let bits_per_sample = T::BITS as u16;
     let bytes_per_sample = T::BYTES as u16;
-    let block_align = channels * bytes_per_sample;
-    let byte_rate = sample_rate * block_align as u32;
+    let (block_align, byte_rate) =
+        crate::wav::header::block_align_and_byte_rate(channels, bytes_per_sample, sample_rate)?;
 
     // FMT chunk header
     writer.write_all(b"fmt ")?;
@@ -1086,8 +1086,8 @@ where
         sample_type_to_format(sample_type).ok_or(AudioIOError::WavError(WavError::UnsupportedSampleType))?;
     let bits_per_sample = T::BITS as u16;
     let bytes_per_sample = T::BYTES as u16;
-    let block_align = channels * bytes_per_sample;
-    let byte_rate = sample_rate * block_align as u32;
+    let (block_align, byte_rate) =
+        crate::wav::header::block_align_and_byte_rate(channels, bytes_per_sample, sample_rate)?;
 
     // Windows standard speaker position channel masks
     // Based on WAVE_FORMAT_EXTENSIBLE specification
@@ -1412,7 +1412,7 @@ where
     F: FnOnce(&mut W, &[u8], ndarray::ArrayView2<'_, T>, u64) -> AudioIOResult<()>,
 {
     let sample_rate = audio.sample_rate().get();
-    let channels = audio.num_channels().get() as u16;
+    let channels = crate::wav::header::wav_channels(audio.num_channels().get())?;
     let bytes_per_sample_disk = if TypeId::of::<U>() == TypeId::of::<I24>() {
         3usize
     } else {
