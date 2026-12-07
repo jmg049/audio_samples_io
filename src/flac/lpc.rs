@@ -1488,7 +1488,7 @@ pub fn find_best_lpc_order(
     qlp_precision: u8,
     exhaustive: bool,
 ) -> Result<(usize, Vec<i32>, i8), FlacError> {
-    let max_order = max_order.min(MAX_LPC_ORDER).min(samples.len() - 1);
+    let max_order = max_order.min(MAX_LPC_ORDER).min(samples.len().saturating_sub(1));
 
     if max_order == 0 {
         return Ok((0, vec![], 0));

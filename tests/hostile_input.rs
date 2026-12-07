@@ -1462,6 +1462,7 @@ fn flac_parsers(rng: &mut Rng, case: &str, flac_seed: &[u8]) {
         let coeffs: Vec<f64> = (0..rng.below(40)).map(|_| (rng.next() as i64 as f64) / 1e18).collect();
         let _ = lpc::quantize_lpc_coefficients(&coeffs, rng.below(40) as u8);
         let _ = find_optimal_rice_param(&samples, RiceMethod::Rice);
+        let _ = lpc::find_best_lpc_order(&samples, rng.below(40), rng.below(20) as u8, rng.below(2) == 0);
     });
 }
 
