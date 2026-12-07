@@ -26,6 +26,12 @@
     clippy::indexing_slicing,
     reason = "tests may panic on a failed check"
 )]
+// The seed builders and parser cases are shared by format families that each feature gates; with
+// some formats off, some of them go unused.
+#![cfg_attr(
+    not(all(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
+    allow(dead_code, unused_imports, unused_variables, unused_mut)
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;

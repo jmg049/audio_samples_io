@@ -67,6 +67,15 @@ jobs:
             flags: "--no-default-features"
           - name: all-features
             flags: "--all-features"
+          # Each format alone, so a cfg gate that leans on another format fails here.
+          - name: wav-only
+            flags: "--no-default-features --features wav"
+          - name: flac-only
+            flags: "--no-default-features --features flac"
+          - name: aiff-only
+            flags: "--no-default-features --features aiff"
+          - name: opus-only
+            flags: "--no-default-features --features opus"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

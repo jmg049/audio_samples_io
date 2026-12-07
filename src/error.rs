@@ -23,7 +23,7 @@ pub type AudioIOResult<T> = Result<T, AudioIOError>;
 
 /// Copies the `N` bytes that start at `at`. When the data ends first, returns a
 /// [`AudioIOError::CorruptedData`] error that names `what`.
-#[cfg(any(feature = "wav", feature = "aiff"))]
+#[cfg(any(feature = "wav", feature = "aiff", feature = "flac"))]
 pub(crate) fn bytes_at<const N: usize>(bytes: &[u8], at: usize, what: &str) -> AudioIOResult<[u8; N]> {
     at.checked_add(N)
         .and_then(|end| bytes.get(at..end))
