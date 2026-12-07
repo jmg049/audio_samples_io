@@ -1228,7 +1228,8 @@ impl<R: std::io::Read> std::io::Read for FrameSource<'_, R> {
         }
         let n = if self.leftover.is_empty() {
             match self.reader.read(buf) {
-                Ok(n) => n,
+                // `min`: a reader that claims more than it was given is held to `buf`.
+                Ok(n) => n.min(buf.len()),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Err(e),
                 Err(e) => {
                     self.error = Some(e);

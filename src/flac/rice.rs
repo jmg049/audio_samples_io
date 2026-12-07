@@ -518,17 +518,29 @@ pub fn plan_residual_coding(
     max_order: u8,
     exhaustive: bool,
 ) -> RicePlan {
+    // The residuals define the block: a `block_size` that disagrees with them is replaced, so
+    // every partition lies inside `residuals`.
+    let predictor_order = predictor_order.min(block_size);
+    let block_size = residuals.len().saturating_add(predictor_order);
+    let min_order = min_order.min(MAX_RICE_PARTITION_ORDER);
+    let fits = |m: u8| (block_size >> m) >= predictor_order.max(1) && block_size.is_multiple_of(1 << m);
     // Clamp max_order so leaf partitions are at least 1 sample
     let max_order = {
         let mut m = max_order.min(MAX_RICE_PARTITION_ORDER);
         while m > min_order {
-            let leaf_size = block_size >> m;
-            if leaf_size >= predictor_order.max(1) && block_size.is_multiple_of(1 << m) {
+            if fits(m) {
                 break;
             }
             m -= 1;
         }
         m
+    };
+    // When no order in the range divides the block evenly, the block is one partition, so the
+    // plan always holds parameters chosen for the residuals.
+    let (min_order, max_order) = if min_order <= max_order && fits(max_order) {
+        (min_order, max_order)
+    } else {
+        (0, 0)
     };
 
     // One pass: precompute per-leaf (finest granularity) zigzag sums and max_abs.

@@ -746,6 +746,7 @@ pub fn encode_subframe(
     max_partition_order: u8,
     exhaustive_rice: bool,
 ) -> Result<EncodedSubframe, FlacError> {
+    crate::flac::frame::check_encode_args(&[samples], bits_per_sample, max_lpc_order, qlp_precision)?;
     let block_size = samples.len();
     let capacity = (block_size * bits_per_sample as usize).div_ceil(8) + 16;
     let mut writer = BitWriter::with_capacity(capacity);

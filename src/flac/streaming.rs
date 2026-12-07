@@ -312,7 +312,8 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         let n = loop {
             match self.reader.read(&mut self.read_buf[self.buf_end..]) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {},
-                result => break result.map_err(AudioIOError::from)?,
+                // `min`: a reader that claims more than it was given is held to the buffer.
+                result => break result.map_err(AudioIOError::from)?.min(cap - self.buf_end),
             }
         };
 

@@ -272,7 +272,9 @@ where
         let want = (frames - done).min(BLOCK_FRAMES);
         let got = decoder
             .read_frames(&mut scratch[..want * channels])
-            .map_err(opus_error)?;
+            .map_err(opus_error)?
+            // Held to what was asked, so the copy below stays inside `planar`.
+            .min(want);
         if got == 0 {
             return Err(AudioIOError::corrupted_data_simple(
                 "Opus stream ends early",

@@ -8,9 +8,9 @@
 //! - every 16 and 32-bit field in the header region set to extreme values, in both byte orders;
 //! - random bytes behind a valid magic number.
 //!
-//! The public byte-level parsers (WAV chunks, FLAC metadata blocks, frames, subframes, residuals,
-//! predictors, ADPCM, the bit reader) get random and mutated inputs directly, and the writers get
-//! awkward audio and options.
+//! The public byte-level parsers (WAV chunks, FLAC metadata blocks, frames, predictors, ADPCM)
+//! and the public FLAC frame, subframe and Rice encoders get random and mutated inputs directly,
+//! and the writers get awkward audio and options.
 //!
 //! Each call runs under `catch_unwind`; the test fails listing every distinct panic location.
 //! A counting allocator fails any case that asks for more than [`ALLOC_LIMIT`] bytes in one
@@ -1342,6 +1342,82 @@ fn flac_parsers(rng: &mut Rng, case: &str, flac_seed: &[u8]) {
         let bps = [0u8, 1, 4, 8, 16, 24, 32, 33, 255][rng.below(9)];
         let rate = [0u32, 1, 44100, u32::MAX][rng.below(4)];
         let _ = decode_frame(&frame, rate, bps, rng.byte());
+    });
+    guard(case, "encode_frame", || {
+        use audio_samples_io::flac::frame::{encode_frame, encode_frame_from_channels};
+        let channels = rng.below(10) as u8;
+        let block = [0u32, 1, 15, 16, 17, 64, 4096][rng.below(7)];
+        let n = rng.below(300);
+        let bps = [0u8, 1, 4, 8, 16, 24, 32, 33, 255][rng.below(9)];
+        let bits = u32::from(bps.clamp(1, 32));
+        let samples = i32s(rng, n, bits);
+        let rate = [0u32, 1, 44_100, 655_351, u32::MAX][rng.below(5)];
+        let lpc = rng.below(40);
+        let qlp = rng.below(20) as u8;
+        let (lo, hi) = (rng.below(20) as u8, rng.below(20) as u8);
+        let _ = encode_frame(
+            &samples,
+            channels,
+            block,
+            rate,
+            bps,
+            rng.next(),
+            lpc,
+            qlp,
+            lo,
+            hi,
+            rng.below(2) == 0,
+            rng.below(2) == 0,
+        );
+        let lens: Vec<usize> = (0..usize::from(channels))
+            .map(|_| if rng.below(4) == 0 { rng.below(80) } else { 40 })
+            .collect();
+        let owned: Vec<Vec<i32>> = lens.iter().map(|&l| i32s(rng, l, bits)).collect();
+        let slices: Vec<&[i32]> = owned.iter().map(Vec::as_slice).collect();
+        let _ = encode_frame_from_channels(
+            &slices,
+            bps,
+            rate,
+            rng.next(),
+            lpc,
+            qlp,
+            lo,
+            hi,
+            rng.below(2) == 0,
+            rng.below(2) == 0,
+        );
+    });
+    guard(case, "encode_subframe", || {
+        use audio_samples_io::flac::subframe::encode_subframe;
+        let n = rng.below(300);
+        let bps = [0u8, 1, 4, 8, 16, 24, 32, 33, 255][rng.below(9)];
+        let samples = i32s(rng, n, u32::from(bps.clamp(1, 32)));
+        let args = (
+            rng.below(40),
+            rng.below(20) as u8,
+            rng.below(20) as u8,
+            rng.below(20) as u8,
+            rng.below(2) == 0,
+        );
+        let _ = encode_subframe(&samples, bps, args.0, args.1, args.2, args.3, args.4);
+    });
+    guard(case, "plan_residual_coding", || {
+        use audio_samples_io::flac::rice::{find_optimal_partition_order, plan_residual_coding};
+        let n = rng.below(300);
+        let residuals = i32s(rng, n, 32);
+        let block = [0usize, 1, 16, n, n + 1, 4096, usize::MAX][rng.below(7)];
+        let order = [0usize, 1, 4, 32, n, usize::MAX][rng.below(6)];
+        let method = if rng.below(2) == 0 {
+            RiceMethod::Rice
+        } else {
+            RiceMethod::Rice2
+        };
+        let (lo, hi) = (rng.below(20) as u8, rng.below(20) as u8);
+        let plan = plan_residual_coding(&residuals, block, order, method, lo, hi, rng.below(2) == 0);
+        let _ = plan.params_slice().len();
+        let _ = find_optimal_partition_order(&residuals, block, order, method, lo, hi, false);
+        let _ = find_optimal_rice_param(&residuals, method);
+        let _ = audio_samples_io::flac::rice::find_optimal_rice_param_exhaustive(&residuals, method);
     });
     guard(case, "fixed_predictor", || {
         let order = rng.below(8);

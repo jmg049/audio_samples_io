@@ -631,6 +631,57 @@ pub(crate) fn parse_frame_position(
     Some((first_sample, block_size))
 }
 
+/// Checks the arguments of the public encoding functions once, so the encoder can rely on them:
+/// 1 to 8 channels of the same 1 to 65535 samples, 4 to 24 bits per sample with every sample in
+/// range, an LPC order of at most 32 and, when LPC is tried, a coefficient precision of 1 to 15
+/// bits. 32-bit samples
+/// are refused: their residuals and stereo sums can need 33 bits, which this encoder does not
+/// handle.
+pub(crate) fn check_encode_args(
+    channels: &[&[i32]],
+    bits_per_sample: u8,
+    max_lpc_order: usize,
+    qlp_precision: u8,
+) -> Result<(), FlacError> {
+    let Some(first) = channels.first() else {
+        return Err(FlacError::InvalidChannelCount { channels: 0 });
+    };
+    if channels.len() > 8 {
+        return Err(FlacError::InvalidChannelCount {
+            channels: u8::try_from(channels.len()).unwrap_or(u8::MAX),
+        });
+    }
+    let block = first.len();
+    if block == 0 || block > 65_535 || channels.iter().any(|c| c.len() != block) {
+        return Err(FlacError::InvalidBlockSize {
+            size: u32::try_from(block).unwrap_or(u32::MAX),
+        });
+    }
+    if !(4..=24).contains(&bits_per_sample) {
+        return Err(FlacError::InvalidBitsPerSample { bits: bits_per_sample });
+    }
+    if max_lpc_order > crate::flac::constants::MAX_LPC_ORDER {
+        return Err(FlacError::InvalidLpcOrder {
+            order: u8::try_from(max_lpc_order).unwrap_or(u8::MAX),
+        });
+    }
+    if max_lpc_order > 0 && !(1..=15).contains(&qlp_precision) {
+        return Err(FlacError::InvalidQlpPrecision {
+            precision: qlp_precision,
+        });
+    }
+    let (lo, hi) = (-(1i32 << (bits_per_sample - 1)), (1i32 << (bits_per_sample - 1)) - 1);
+    for channel in channels {
+        if let Some(&value) = channel.iter().find(|&&s| s < lo || s > hi) {
+            return Err(FlacError::SampleOverflow {
+                value: i64::from(value),
+                bits: bits_per_sample,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Encode samples into a FLAC frame.
 ///
 /// # Arguments
@@ -663,6 +714,12 @@ pub fn encode_frame(
 ) -> Result<Vec<u8>, FlacError> {
     let num_channels = channels as usize;
     let samples_per_channel = block_size as usize;
+    if num_channels == 0 || num_channels > 8 {
+        return Err(FlacError::InvalidChannelCount { channels });
+    }
+    if samples.len() != num_channels * samples_per_channel {
+        return Err(FlacError::InvalidBlockSize { size: block_size });
+    }
 
     // Deinterleave samples
     let mut ch_vecs: Vec<Vec<i32>> = vec![Vec::with_capacity(samples_per_channel); num_channels];
@@ -759,6 +816,10 @@ pub fn encode_frame_from_channels(
     try_mid_side: bool,
     exhaustive_rice: bool,
 ) -> Result<Vec<u8>, FlacError> {
+    check_encode_args(channel_samples, bits_per_sample, max_lpc_order, qlp_precision)?;
+    if frame_number >= 1 << 36 {
+        return Err(FlacError::FrameNumberOverflow);
+    }
     let Some(first) = channel_samples.first() else {
         return Err(FlacError::InvalidChannelCount { channels: 0 });
     };

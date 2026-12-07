@@ -210,7 +210,9 @@ impl<R: io::Read> io::BufRead for StreamReader<R> {
                 // comes as zero pages without being written.
                 self.buf = vec![0u8; want];
             }
-            self.filled = self.inner.read(&mut self.buf[..want])?;
+            // `min`: a reader that breaks `Read`'s contract and claims more than it was given
+            // cannot move the window past the buffer.
+            self.filled = self.inner.read(&mut self.buf[..want])?.min(want);
             self.pos = 0;
             self.next = self.buffer;
         }
@@ -245,7 +247,9 @@ fn fill<R: io::Read + ?Sized>(reader: &mut R, buf: &mut [u8]) -> (usize, io::Res
     while filled < buf.len() {
         match reader.read(&mut buf[filled..]) {
             Ok(0) => break,
-            Ok(n) => filled += n,
+            // `min`: callers convert `filled` bytes through raw pointers, so a reader that breaks
+            // `Read`'s contract and claims more than it was given must not push it past `buf`.
+            Ok(n) => filled += n.min(buf.len() - filled),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
             Err(e) => return (filled, Err(e)),
         }
@@ -295,7 +299,8 @@ fn read_rest_of_frames<R: io::Read>(
     first: io::Result<usize>,
 ) -> io::Result<usize> {
     let mut filled = match first {
-        Ok(n) => n,
+        // `min`: a reader that claims more than it was given is held to `buf`.
+        Ok(n) => n.min(buf.len()),
         Err(e) if e.kind() == io::ErrorKind::Interrupted => 0,
         Err(e) => return Err(e),
     };
@@ -324,7 +329,7 @@ pub(crate) fn extend_header<R: io::Read>(reader: &mut R, header: &mut Vec<u8>, n
         let len = header.len();
         header.resize(len + 4096, 0);
         let result = reader.read(&mut header[len..]);
-        header.truncate(len + result.as_ref().map_or(0, |&n| n));
+        header.truncate(len + result.as_ref().map_or(0, |&n| n.min(4096)));
         match result {
             Ok(0) => return Ok(false),
             Ok(_) => {},
