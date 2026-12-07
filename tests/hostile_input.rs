@@ -18,6 +18,7 @@
 //!
 //! `ASIO_FUZZ_SCALE` (default 1) multiplies the number of random mutations per seed;
 //! `ASIO_FUZZ_SEED` changes the seed.
+#![cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
