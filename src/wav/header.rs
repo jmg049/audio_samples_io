@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 //! Standalone WAV header construction and size pre-calculation.
 //!
 //! These helpers let callers build a correct finite-length WAV header up front — without

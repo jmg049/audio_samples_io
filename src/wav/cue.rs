@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 use super::{chunks::ChunkID, error::WavError};
 
 /// A single cue point (named marker) within a WAV file.
@@ -22,7 +24,9 @@ pub struct CuePoint {
 
 /// Parsed CUE chunk — an ordered list of named positions in the audio.
 pub struct CueChunk<'a> {
-    bytes: &'a [u8],
+    count: [u8; 4],
+    /// The point records after the count.
+    points: &'a [u8],
 }
 
 impl<'a> CueChunk<'a> {
@@ -30,53 +34,47 @@ impl<'a> CueChunk<'a> {
     const POINT_BYTES: usize = 24;
 
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, WavError> {
-        if bytes.len() < Self::HEADER_BYTES {
+        let Some((count, points)) = bytes.split_first_chunk::<{ CueChunk::HEADER_BYTES }>() else {
             return Err(WavError::chunk_parsing(
                 "cue ",
                 "0",
                 format!("cue chunk must be at least 4 bytes, got {}", bytes.len()),
             ));
-        }
-        Ok(CueChunk { bytes })
+        };
+        Ok(CueChunk { count: *count, points })
     }
 
     /// Number of cue points declared in the chunk header.
     pub fn num_cue_points(&self) -> u32 {
-        u32::from_le_bytes([self.bytes[0], self.bytes[1], self.bytes[2], self.bytes[3]])
+        u32::from_le_bytes(self.count)
     }
 
     /// Parse and return all cue points.
     pub fn cue_points(&self) -> Result<Vec<CuePoint>, WavError> {
         let count = self.num_cue_points() as usize;
-        let required = Self::HEADER_BYTES + count * Self::POINT_BYTES;
-        if self.bytes.len() < required {
+        let (records, _) = self.points.as_chunks::<{ CueChunk::POINT_BYTES }>();
+        let Some(records) = records.get(..count) else {
             return Err(WavError::chunk_parsing(
                 "cue ",
                 "4",
                 format!(
-                    "cue chunk declares {count} points but only {} bytes available (need {required})",
-                    self.bytes.len(),
+                    "cue chunk declares {count} points but holds {} bytes of points, room for {}",
+                    self.points.len(),
+                    records.len(),
                 ),
             ));
-        }
-        let mut points = Vec::with_capacity(count);
-        for i in 0..count {
-            let b = Self::HEADER_BYTES + i * Self::POINT_BYTES;
-            points.push(CuePoint {
-                id: u32_at(self.bytes, b),
-                position: u32_at(self.bytes, b + 4),
-                data_chunk_id: ChunkID::new(&[
-                    self.bytes[b + 8],
-                    self.bytes[b + 9],
-                    self.bytes[b + 10],
-                    self.bytes[b + 11],
-                ]),
-                chunk_start: u32_at(self.bytes, b + 12),
-                block_start: u32_at(self.bytes, b + 16),
-                sample_offset: u32_at(self.bytes, b + 20),
-            });
-        }
-        Ok(points)
+        };
+        Ok(records
+            .iter()
+            .map(|r| CuePoint {
+                id: u32::from_le_bytes([r[0], r[1], r[2], r[3]]),
+                position: u32::from_le_bytes([r[4], r[5], r[6], r[7]]),
+                data_chunk_id: ChunkID::new(&[r[8], r[9], r[10], r[11]]),
+                chunk_start: u32::from_le_bytes([r[12], r[13], r[14], r[15]]),
+                block_start: u32::from_le_bytes([r[16], r[17], r[18], r[19]]),
+                sample_offset: u32::from_le_bytes([r[20], r[21], r[22], r[23]]),
+            })
+            .collect())
     }
 }
 
@@ -104,11 +102,6 @@ pub fn cue_chunk_bytes(points: &[CuePoint]) -> Option<Vec<u8>> {
     chunk.extend_from_slice(&(body.len() as u32).to_le_bytes());
     chunk.extend_from_slice(&body);
     Some(chunk)
-}
-
-#[inline]
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 
 #[cfg(test)]

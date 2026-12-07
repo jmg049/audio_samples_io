@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 //! FLAC metadata block parsing and serialization.
 //!
 //! FLAC files begin with a stream marker followed by one or more metadata blocks.

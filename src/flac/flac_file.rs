@@ -34,7 +34,7 @@ use super::{
 };
 use crate::{
     MAX_MMAP_SIZE,
-    error::{AudioIOError, AudioIOResult, ErrorPosition},
+    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
     flac::{
         encoder::{EncoderConfig, FrameEncoder},
         md5::Md5,
@@ -124,7 +124,11 @@ impl<'a> FlacFile<'a> {
 
     /// Get the audio frames data slice.
     fn audio_data(&self) -> &[u8] {
-        &self.data_source.as_bytes()[self.audio_data_offset..]
+        // The metadata walk at open left the offset inside the file.
+        self.data_source
+            .as_bytes()
+            .get(self.audio_data_offset..)
+            .unwrap_or_default()
     }
 
     /// Decode all frames and return as `DecodedAudio`.
@@ -489,6 +493,7 @@ impl<'a> AudioFileMetadata for FlacFile<'a> {
 }
 
 impl<'a> AudioFile for FlacFile<'a> {
+    #[deny(clippy::indexing_slicing)]
     fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> AudioIOResult<Self>
     where
         Self: Sized,
@@ -526,9 +531,7 @@ impl<'a> AudioFile for FlacFile<'a> {
             ));
         }
 
-        let marker: [u8; 4] = bytes[0..4]
-            .try_into()
-            .map_err(|_| AudioIOError::corrupted_data_simple("Cannot read FLAC marker", "Insufficient data"))?;
+        let marker: [u8; 4] = bytes_at(bytes, 0, "FLAC marker")?;
 
         if marker != FLAC_MARKER {
             return Err(AudioIOError::FlacError(FlacError::invalid_marker(marker)));
@@ -541,18 +544,10 @@ impl<'a> AudioFile for FlacFile<'a> {
         let mut is_last = false;
 
         while !is_last && offset < bytes.len() {
-            if offset + 4 > bytes.len() {
-                return Err(AudioIOError::corrupted_data(
-                    "Truncated metadata block header",
-                    format!("Offset: {}", offset),
-                    ErrorPosition::new(offset),
-                ));
-            }
-
-            let header_byte = bytes[offset];
-            is_last = (header_byte & 0x80) != 0;
-            let block_type = header_byte & 0x7F;
-            let block_size = u32::from_be_bytes([0, bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]) as usize;
+            let header: [u8; 4] = bytes_at(bytes, offset, "metadata block header")?;
+            is_last = (header[0] & 0x80) != 0;
+            let block_type = header[0] & 0x7F;
+            let block_size = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
 
             let block_type_enum = MetadataBlockType::from_byte(block_type);
 
@@ -564,15 +559,13 @@ impl<'a> AudioFile for FlacFile<'a> {
             let data_start = offset + 4;
             let data_end = data_start + block_size;
 
-            if data_end > bytes.len() {
+            let Some(block_data) = bytes.get(data_start..data_end) else {
                 return Err(AudioIOError::corrupted_data(
                     "Metadata block extends beyond file",
                     format!("Block type {:?}, size {}", block_type_enum, block_size),
                     ErrorPosition::new(offset),
                 ));
-            }
-
-            let block_data = &bytes[data_start..data_end];
+            };
 
             // Parse STREAMINFO (required, must be first)
             if block_type_enum == MetadataBlockType::StreamInfo {
@@ -598,7 +591,7 @@ impl<'a> AudioFile for FlacFile<'a> {
         };
 
         let total_samples = match stream_info.total_samples {
-            0 => samples_from_last_frame(&bytes[offset..], &stream_info),
+            0 => samples_from_last_frame(bytes.get(offset..).unwrap_or_default(), &stream_info),
             n => n,
         };
 
@@ -629,14 +622,17 @@ pub(crate) fn plausible_samples(frames_len: usize, channels: u8) -> usize {
 /// The samples per channel in a stream whose STREAMINFO leaves the count out: the first sample
 /// of the last frame plus its block size. The last frame is the last position, searching back
 /// from the end, that decodes as a whole frame (its CRC-16 matches). 0 when no frame decodes.
+#[deny(clippy::indexing_slicing)]
 pub(crate) fn samples_from_last_frame(frames: &[u8], stream_info: &StreamInfo) -> u64 {
     let channels = stream_info.channels as usize;
     let mut scratch: Vec<Vec<i32>> = (0..channels).map(|_| Vec::new()).collect();
     for start in (0..frames.len().saturating_sub(1)).rev() {
-        if frames[start] != 0xFF || (frames[start + 1] & 0xFC) != 0xF8 {
+        let Some(data @ [0xFF, second, ..]) = frames.get(start..) else {
+            continue;
+        };
+        if second & 0xFC != 0xF8 {
             continue;
         }
-        let data = &frames[start..];
         let Some((first_sample, block_size)) = parse_frame_position(
             data,
             u32::from(stream_info.min_block_size),

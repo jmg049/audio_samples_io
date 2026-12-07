@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 use super::error::WavError;
 
 /// Loop playback mode for a [`SampleLoop`].
@@ -46,7 +48,9 @@ pub struct SampleLoop {
 /// Widely used by sample libraries, hardware samplers, and DAW instruments
 /// to control how the audio is pitched and looped during playback.
 pub struct SmplChunk<'a> {
-    bytes: &'a [u8],
+    header: &'a [u8; SmplChunk::HEADER_SIZE],
+    /// The loop records and sampler data after the header.
+    rest: &'a [u8],
 }
 
 impl<'a> SmplChunk<'a> {
@@ -54,7 +58,7 @@ impl<'a> SmplChunk<'a> {
     const LOOP_SIZE: usize = 24;
 
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, WavError> {
-        if bytes.len() < Self::HEADER_SIZE {
+        let Some((header, rest)) = bytes.split_first_chunk::<{ SmplChunk::HEADER_SIZE }>() else {
             return Err(WavError::chunk_parsing(
                 "smpl",
                 "0",
@@ -64,88 +68,82 @@ impl<'a> SmplChunk<'a> {
                     bytes.len()
                 ),
             ));
-        }
-        Ok(SmplChunk { bytes })
+        };
+        Ok(SmplChunk { header, rest })
     }
 
     /// MIDI manufacturer ID (0 = not device-specific).
     pub fn manufacturer(&self) -> u32 {
-        u32_at(self.bytes, 0)
+        u32::from_le_bytes([self.header[0], self.header[1], self.header[2], self.header[3]])
     }
 
     /// MIDI product ID (0 = not device-specific).
     pub fn product(&self) -> u32 {
-        u32_at(self.bytes, 4)
+        u32::from_le_bytes([self.header[4], self.header[5], self.header[6], self.header[7]])
     }
 
     /// Duration of one sample in nanoseconds (= 1_000_000_000 / sample_rate).
     pub fn sample_period(&self) -> u32 {
-        u32_at(self.bytes, 8)
+        u32::from_le_bytes([self.header[8], self.header[9], self.header[10], self.header[11]])
     }
 
     /// MIDI note number of the recorded pitch (60 = middle C).
     pub fn midi_unity_note(&self) -> u32 {
-        u32_at(self.bytes, 12)
+        u32::from_le_bytes([self.header[12], self.header[13], self.header[14], self.header[15]])
     }
 
     /// Fine-pitch offset above `midi_unity_note` in 1/2^32 semitones.
     pub fn midi_pitch_fraction(&self) -> u32 {
-        u32_at(self.bytes, 16)
+        u32::from_le_bytes([self.header[16], self.header[17], self.header[18], self.header[19]])
     }
 
     /// SMPTE format (0 if unused; otherwise 24, 25, 29, or 30).
     pub fn smpte_format(&self) -> u32 {
-        u32_at(self.bytes, 20)
+        u32::from_le_bytes([self.header[20], self.header[21], self.header[22], self.header[23]])
     }
 
     /// SMPTE time offset packed as `0xHHMMSSFF` (hours/minutes/seconds/frames).
     pub fn smpte_offset(&self) -> u32 {
-        u32_at(self.bytes, 24)
+        u32::from_le_bytes([self.header[24], self.header[25], self.header[26], self.header[27]])
     }
 
     /// Number of loop records following the header.
     pub fn num_loops(&self) -> u32 {
-        u32_at(self.bytes, 28)
+        u32::from_le_bytes([self.header[28], self.header[29], self.header[30], self.header[31]])
     }
 
     /// Byte size of optional extra sampler data after all loop records.
     pub fn sampler_data_size(&self) -> u32 {
-        u32_at(self.bytes, 32)
+        u32::from_le_bytes([self.header[32], self.header[33], self.header[34], self.header[35]])
     }
 
     /// Parse and return all loop records.
     pub fn loops(&self) -> Result<Vec<SampleLoop>, WavError> {
         let count = self.num_loops() as usize;
-        let required = Self::HEADER_SIZE + count * Self::LOOP_SIZE;
-        if self.bytes.len() < required {
+        let (records, _) = self.rest.as_chunks::<{ SmplChunk::LOOP_SIZE }>();
+        let Some(records) = records.get(..count) else {
             return Err(WavError::chunk_parsing(
                 "smpl",
                 "36",
                 format!(
-                    "smpl declares {count} loops but only {} bytes available (need {required})",
-                    self.bytes.len(),
+                    "smpl declares {count} loops but holds {} bytes of loops, room for {}",
+                    self.rest.len(),
+                    records.len(),
                 ),
             ));
-        }
-        let mut loops = Vec::with_capacity(count);
-        for i in 0..count {
-            let b = Self::HEADER_SIZE + i * Self::LOOP_SIZE;
-            loops.push(SampleLoop {
-                id: u32_at(self.bytes, b),
-                loop_type: LoopType::from(u32_at(self.bytes, b + 4)),
-                start: u32_at(self.bytes, b + 8),
-                end: u32_at(self.bytes, b + 12),
-                fraction: u32_at(self.bytes, b + 16),
-                play_count: u32_at(self.bytes, b + 20),
-            });
-        }
-        Ok(loops)
+        };
+        Ok(records
+            .iter()
+            .map(|r| SampleLoop {
+                id: u32::from_le_bytes([r[0], r[1], r[2], r[3]]),
+                loop_type: LoopType::from(u32::from_le_bytes([r[4], r[5], r[6], r[7]])),
+                start: u32::from_le_bytes([r[8], r[9], r[10], r[11]]),
+                end: u32::from_le_bytes([r[12], r[13], r[14], r[15]]),
+                fraction: u32::from_le_bytes([r[16], r[17], r[18], r[19]]),
+                play_count: u32::from_le_bytes([r[20], r[21], r[22], r[23]]),
+            })
+            .collect())
     }
-}
-
-#[inline]
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 
 #[cfg(test)]

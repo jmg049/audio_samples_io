@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 use super::error::WavError;
 
 /// Parsed BEXT chunk — Broadcast Wave Format (BWF) extension metadata.
@@ -6,7 +8,10 @@ use super::error::WavError;
 /// workflows. Contains origin information, a timecode reference, an optional
 /// SMPTE UMID, and (in version ≥ 2) EBU R128 loudness measurements.
 pub struct BextChunk<'a> {
-    bytes: &'a [u8],
+    /// The fixed fields; their length is the type's, so the accessors cannot read past them.
+    fields: &'a [u8; BextChunk::MIN_SIZE],
+    /// The `CodingHistory` text after the fixed fields.
+    history: &'a [u8],
 }
 
 impl<'a> BextChunk<'a> {
@@ -19,7 +24,7 @@ impl<'a> BextChunk<'a> {
     pub const MIN_SIZE: usize = 602;
 
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, WavError> {
-        if bytes.len() < Self::MIN_SIZE {
+        let Some((fields, history)) = bytes.split_first_chunk::<{ BextChunk::MIN_SIZE }>() else {
             return Err(WavError::chunk_parsing(
                 "bext",
                 "0",
@@ -29,61 +34,60 @@ impl<'a> BextChunk<'a> {
                     bytes.len()
                 ),
             ));
-        }
-        Ok(BextChunk { bytes })
+        };
+        Ok(BextChunk { fields, history })
     }
 
     /// Free-form description of the audio content (max 256 chars).
     pub fn description(&self) -> String {
-        fixed_str(self.bytes, 0, 256)
+        fixed_str(&self.fields[0..256])
     }
 
     /// Name of the file originator / author (max 32 chars).
     pub fn originator(&self) -> String {
-        fixed_str(self.bytes, 256, 32)
+        fixed_str(&self.fields[256..288])
     }
 
     /// Unique originator reference string (max 32 chars).
     pub fn originator_reference(&self) -> String {
-        fixed_str(self.bytes, 288, 32)
+        fixed_str(&self.fields[288..320])
     }
 
     /// Date of creation formatted as `"YYYY-MM-DD"`.
     pub fn origination_date(&self) -> String {
-        fixed_str(self.bytes, 320, 10)
+        fixed_str(&self.fields[320..330])
     }
 
     /// Time of creation formatted as `"HH:MM:SS"`.
     pub fn origination_time(&self) -> String {
-        fixed_str(self.bytes, 330, 8)
+        fixed_str(&self.fields[330..338])
     }
 
     /// 64-bit sample count since midnight at the file's origination sample rate.
     ///
     /// This is the primary timecode reference for synchronisation.
     pub fn time_reference(&self) -> u64 {
-        let lo = u32::from_le_bytes([self.bytes[338], self.bytes[339], self.bytes[340], self.bytes[341]]) as u64;
-        let hi = u32::from_le_bytes([self.bytes[342], self.bytes[343], self.bytes[344], self.bytes[345]]) as u64;
-        lo | (hi << 32)
+        let f = self.fields;
+        u64::from_le_bytes([f[338], f[339], f[340], f[341], f[342], f[343], f[344], f[345]])
     }
 
     /// BWF spec version (0 = original, 1 = added UMID, 2 = added loudness values).
     pub fn version(&self) -> u16 {
-        u16::from_le_bytes([self.bytes[346], self.bytes[347]])
+        u16::from_le_bytes([self.fields[346], self.fields[347]])
     }
 
     /// SMPTE 330M Unique Material Identifier (64 bytes, raw).
     ///
     /// All-zeros if not set.
     pub fn umid(&self) -> &[u8] {
-        &self.bytes[348..412]
+        &self.fields[348..412]
     }
 
     /// Integrated loudness in LUFS×100 (e.g. -2300 = -23.00 LUFS).
     ///
     /// Returns `None` for version < 2 or if the field is 0x7FFF (unset).
     pub fn loudness_value(&self) -> Option<i16> {
-        self.loudness_field(412)
+        self.loudness_field([self.fields[412], self.fields[413]])
     }
 
     /// Loudness range in LU×100.
@@ -93,7 +97,7 @@ impl<'a> BextChunk<'a> {
         if self.version() < 2 {
             return None;
         }
-        let v = u16::from_le_bytes([self.bytes[414], self.bytes[415]]);
+        let v = u16::from_le_bytes([self.fields[414], self.fields[415]]);
         if v == 0x7FFF { None } else { Some(v) }
     }
 
@@ -101,48 +105,44 @@ impl<'a> BextChunk<'a> {
     ///
     /// Returns `None` for version < 2 or if the field is 0x7FFF (unset).
     pub fn max_true_peak_level(&self) -> Option<i16> {
-        self.loudness_field(416)
+        self.loudness_field([self.fields[416], self.fields[417]])
     }
 
     /// Maximum momentary loudness in LUFS×100.
     ///
     /// Returns `None` for version < 2 or if the field is 0x7FFF (unset).
     pub fn max_momentary_loudness(&self) -> Option<i16> {
-        self.loudness_field(418)
+        self.loudness_field([self.fields[418], self.fields[419]])
     }
 
     /// Maximum short-term loudness in LUFS×100.
     ///
     /// Returns `None` for version < 2 or if the field is 0x7FFF (unset).
     pub fn max_short_term_loudness(&self) -> Option<i16> {
-        self.loudness_field(420)
+        self.loudness_field([self.fields[420], self.fields[421]])
     }
 
     /// Free-form history of coding processes applied to the file.
     ///
     /// Located after the fixed 602-byte header; empty string if absent.
     pub fn coding_history(&self) -> String {
-        if self.bytes.len() <= Self::MIN_SIZE {
-            return String::new();
-        }
-        fixed_str(self.bytes, Self::MIN_SIZE, self.bytes.len() - Self::MIN_SIZE)
+        fixed_str(self.history)
     }
 
     /// Read a signed i16 loudness field — `None` if version < 2 or value is 0x7FFF (unset sentinel).
-    fn loudness_field(&self, offset: usize) -> Option<i16> {
+    fn loudness_field(&self, field: [u8; 2]) -> Option<i16> {
         if self.version() < 2 {
             return None;
         }
-        let v = i16::from_le_bytes([self.bytes[offset], self.bytes[offset + 1]]);
+        let v = i16::from_le_bytes(field);
         if v == 0x7FFF_u16 as i16 { None } else { Some(v) }
     }
 }
 
 /// Decode a fixed-length, null-terminated field, lossily converting non-UTF-8 bytes.
-fn fixed_str(bytes: &[u8], start: usize, len: usize) -> String {
-    let field = &bytes[start..start + len];
-    let end = field.iter().position(|&b| b == 0).unwrap_or(len);
-    String::from_utf8_lossy(&field[..end]).trim().to_owned()
+fn fixed_str(field: &[u8]) -> String {
+    let text = field.split(|&b| b == 0).next().unwrap_or_default();
+    String::from_utf8_lossy(text).trim().to_owned()
 }
 
 #[cfg(test)]

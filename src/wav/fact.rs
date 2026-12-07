@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 use super::error::WavError;
 
 /// Parsed FACT chunk — stores the number of sample frames.
@@ -5,23 +7,23 @@ use super::error::WavError;
 /// Required by the WAV spec for all non-PCM formats; optional for PCM.
 /// The canonical field is `dwSampleLength` (4 bytes, little-endian u32).
 pub struct FactChunk<'a> {
-    bytes: &'a [u8],
+    sample_length: &'a [u8; 4],
 }
 
 impl<'a> FactChunk<'a> {
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, WavError> {
-        if bytes.len() < 4 {
+        let Some(sample_length) = bytes.first_chunk::<4>() else {
             return Err(WavError::chunk_parsing(
                 "fact",
                 "0",
                 format!("fact chunk must be at least 4 bytes, got {}", bytes.len()),
             ));
-        }
-        Ok(FactChunk { bytes })
+        };
+        Ok(FactChunk { sample_length })
     }
 
     pub fn num_samples(&self) -> u32 {
-        u32::from_le_bytes([self.bytes[0], self.bytes[1], self.bytes[2], self.bytes[3]])
+        u32::from_le_bytes(*self.sample_length)
     }
 }
 

@@ -16,7 +16,7 @@ use non_empty_slice::NonEmptyVec;
 
 use crate::{
     ReadSeek,
-    error::{AudioIOError, AudioIOResult, ErrorPosition},
+    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
     fastio::{extend_header, read_full, read_whole_frames},
     traits::{AudioFileMetadata, AudioInfoMarker, AudioStreamRead, AudioStreamReader},
     types::{BaseAudioInfo, FileType, ValidatedSampleType},
@@ -179,6 +179,7 @@ struct WavHeaderParse {
 
 /// Parse the RIFF/WAVE header and locate (but do not read) the `data` chunk.
 /// Shared by both the `Read + Seek` and `Read`-only construction paths.
+#[deny(clippy::indexing_slicing)]
 fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeaderParse> {
     // Read enough bytes for RIFF header + reasonable chunk scanning
     // We'll read in chunks to handle headers of various sizes
@@ -266,17 +267,8 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
             break; // No more chunks
         }
 
-        let id = ChunkID::new(header_buf[offset..offset + 4].try_into().map_err(|_| {
-            AudioIOError::corrupted_data("Cannot read chunk ID", "Insufficient data", ErrorPosition::new(offset))
-        })?);
-
-        let declared_size_32 = u32::from_le_bytes(header_buf[offset + 4..offset + 8].try_into().map_err(|_| {
-            AudioIOError::corrupted_data(
-                "Cannot read chunk size",
-                "Insufficient data",
-                ErrorPosition::new(offset + 4),
-            )
-        })?);
+        let id = ChunkID::new(&bytes_at(&header_buf, offset, "chunk ID")?);
+        let declared_size_32 = u32::from_le_bytes(bytes_at(&header_buf, offset + 4, "chunk size")?);
 
         // In an RF64/BW64 file, a chunk declaring 0xFFFFFFFF stores its true
         // 64-bit size in the ds64 chunk (the data chunk always; others via table).
@@ -310,7 +302,9 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
                 ));
             }
 
-            ds64 = Some(Ds64::from_bytes(&header_buf[body_start..body_end])?);
+            ds64 = Some(Ds64::from_bytes(
+                header_buf.get(body_start..body_end).unwrap_or_default(),
+            )?);
         }
 
         // Handle fmt chunk - need to read its content
@@ -327,7 +321,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
                 ));
             }
 
-            fmt_chunk_data = Some(header_buf[fmt_start..fmt_end].to_vec());
+            fmt_chunk_data = Some(header_buf.get(fmt_start..fmt_end).unwrap_or_default().to_vec());
         }
 
         // Handle data chunk - just record its location

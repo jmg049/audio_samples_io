@@ -171,6 +171,7 @@ pub(crate) fn be_u16(bytes: &[u8], at: usize, what: &str) -> AudioIOResult<u16> 
 }
 
 impl<'a> AiffFile<'a> {
+    #[deny(clippy::indexing_slicing)]
     fn parse(data_source: AudioDataSource<'a>, file_path: PathBuf) -> AudioIOResult<Self> {
         let bytes = data_source.as_bytes();
 
@@ -181,10 +182,11 @@ impl<'a> AiffFile<'a> {
                 ErrorPosition::new(0).with_description("start of file"),
             ));
         }
-        if &bytes[0..4] != b"FORM" {
+        let form_id: [u8; 4] = bytes_at(bytes, 0, "FORM id")?;
+        if &form_id != b"FORM" {
             return Err(AudioIOError::corrupted_data(
                 "Data does not start with FORM header",
-                format!("Found: {:?}", &bytes[0..4]),
+                format!("Found: {form_id:?}"),
                 ErrorPosition::new(0).with_description("FORM header at file start"),
             ));
         }

@@ -112,6 +112,7 @@ struct AiffHeaderParse {
 
 /// Parse the FORM/COMM header and locate (but do not read) SSND's sample data.
 /// Shared by both the `Read + Seek` and `Read`-only construction paths.
+#[deny(clippy::indexing_slicing)]
 fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHeaderParse> {
     let mut header_buf = Vec::new();
     if !extend_header(reader, &mut header_buf, 12)? {
@@ -121,10 +122,11 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
             ErrorPosition::new(0).with_description("start of file"),
         ));
     }
-    if &header_buf[0..4] != b"FORM" {
+    let form_id: [u8; 4] = bytes_at(&header_buf, 0, "FORM id")?;
+    if &form_id != b"FORM" {
         return Err(AudioIOError::corrupted_data(
             "Data does not start with FORM header",
-            format!("Found: {:?}", &header_buf[0..4]),
+            format!("Found: {form_id:?}"),
             ErrorPosition::new(0).with_description("FORM header at file start"),
         ));
     }

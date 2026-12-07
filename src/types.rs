@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 //! The types shared by every format: [`FileType`] (format detection),
 //! [`BaseAudioInfo`] (what [`info`](crate::info) reports), [`ValidatedSampleType`]
 //! (the sample types a file can hold), [`OpenOptions`] and [`WriteOptions`].
@@ -240,22 +242,13 @@ impl FileType {
         use std::io::Read;
 
         let path = path.as_ref();
-        let mut header = [0u8; Self::MAGIC_LEN];
         let sniffed = std::fs::File::open(path)
-            .and_then(|mut f| {
-                let mut filled = 0;
-                // A regular file returns everything in one read, but loop for
-                // correctness on short reads from special files.
-                loop {
-                    match f.read(&mut header[filled..])? {
-                        0 => break,
-                        n => filled += n,
-                    }
-                    if filled == header.len() {
-                        break;
-                    }
-                }
-                Ok(Self::from_magic_bytes(&header[..filled]))
+            .and_then(|f| {
+                // `take` stops at the magic length without another read; short reads from
+                // special files are retried by `read_to_end`.
+                let mut header = Vec::with_capacity(Self::MAGIC_LEN);
+                f.take(Self::MAGIC_LEN as u64).read_to_end(&mut header)?;
+                Ok(Self::from_magic_bytes(&header))
             })
             .unwrap_or(FileType::Unknown);
 

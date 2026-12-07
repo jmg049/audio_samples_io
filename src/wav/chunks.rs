@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 use core::fmt::{Display, Formatter, Result as FmtResult};
 
 /// FourCC chunk identifier wrapper -- does not own the data
@@ -79,8 +81,9 @@ impl ChunkDesc {
     /// Returns the range of bytes containing the logical chunk data (no header, no padding)
     #[inline]
     pub const fn data_range(&self) -> std::ops::Range<usize> {
-        let start = self.offset + 8; // Skip chunk header
-        start..(start + self.logical_size)
+        // Saturating: a streamed reader records the declared size, which can be a placeholder.
+        let start = self.offset.saturating_add(8); // Skip chunk header
+        start..start.saturating_add(self.logical_size)
     }
 
     /// Returns total chunk size including header and padding (for file positioning)

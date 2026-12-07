@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 use core::fmt::{Display, Formatter, Result as FmtResult};
 
 use audio_samples::SampleType;
@@ -83,6 +85,15 @@ impl<'a> FmtChunk<'a> {
         }
     }
 
+    /// The 16 bytes of WAVEFORMAT fields every fmt chunk starts with. A chunk built by hand
+    /// from fewer bytes reads as all zeros, which validation rejects.
+    const fn base_fields(&self) -> [u8; 16] {
+        match self.as_bytes().first_chunk::<16>() {
+            Some(fields) => *fields,
+            None => [0; 16],
+        }
+    }
+
     /// Attempt to convert to base FMT chunk bytes
     ///
     /// # Returns
@@ -113,7 +124,7 @@ impl<'a> FmtChunk<'a> {
     ///
     /// FormatCode representing the audio format
     pub const fn format_code(&self) -> FormatCode {
-        let bytes = self.as_bytes();
+        let bytes = self.base_fields();
         FormatCode::const_from(u16::from_le_bytes([bytes[0], bytes[1]]))
     }
 
@@ -123,7 +134,7 @@ impl<'a> FmtChunk<'a> {
     ///
     /// Number of audio channels
     pub const fn channels(&self) -> u16 {
-        let bytes = self.as_bytes();
+        let bytes = self.base_fields();
         u16::from_le_bytes([bytes[2], bytes[3]])
     }
 
@@ -133,7 +144,7 @@ impl<'a> FmtChunk<'a> {
     ///
     /// Sample rate in Hz
     pub const fn sample_rate(&self) -> u32 {
-        let bytes = self.as_bytes();
+        let bytes = self.base_fields();
         u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]])
     }
 
@@ -143,7 +154,7 @@ impl<'a> FmtChunk<'a> {
     ///
     /// Number of bytes per second of audio data
     pub const fn byte_rate(&self) -> u32 {
-        let bytes = self.as_bytes();
+        let bytes = self.base_fields();
         u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]])
     }
 
@@ -153,7 +164,7 @@ impl<'a> FmtChunk<'a> {
     ///
     /// Number of bytes per sample frame (all channels)
     pub const fn block_align(&self) -> u16 {
-        let bytes = self.as_bytes();
+        let bytes = self.base_fields();
         u16::from_le_bytes([bytes[12], bytes[13]])
     }
 
@@ -163,7 +174,7 @@ impl<'a> FmtChunk<'a> {
     ///
     /// Number of bits per sample
     pub const fn bits_per_sample(&self) -> u16 {
-        let bytes = self.as_bytes();
+        let bytes = self.base_fields();
         u16::from_le_bytes([bytes[14], bytes[15]])
     }
 

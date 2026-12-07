@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 use core::fmt::{Display, Formatter, Result as FmtResult};
 
 use super::{chunks::ChunkID, error::WavError};
@@ -141,33 +143,26 @@ impl InfoMetadata {
     fn parse(bytes: &[u8]) -> Result<Self, WavError> {
         let mut metadata = InfoMetadata::new();
         let mut offset = 0;
+        let mut rest = bytes;
 
-        while offset + 8 <= bytes.len() {
-            // Loop guard ensures offset+8 <= bytes.len(), so both 4-byte reads are in bounds.
-            let id = ChunkID::new(&[bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
-            let size = u32::from_le_bytes([
-                bytes[offset + 4],
-                bytes[offset + 5],
-                bytes[offset + 6],
-                bytes[offset + 7],
-            ]) as usize;
-            let padded = size + (size & 1);
-            let data_start = offset + 8;
-            let data_end = data_start + size;
-            let next_offset = offset + 8 + padded;
-
-            if data_end > bytes.len() {
+        while let Some((header, body)) = rest.split_first_chunk::<8>() {
+            let id = ChunkID::new(&[header[0], header[1], header[2], header[3]]);
+            let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+            let Some(data) = body.get(..size) else {
                 return Err(WavError::chunk_parsing(
                     "INFO",
                     offset.to_string(),
                     format!(
-                        "subchunk {id} data ({data_end} bytes) extends beyond chunk ({} bytes)",
-                        bytes.len()
+                        "subchunk {id} declares {size} bytes but {} remain in the chunk",
+                        body.len()
                     ),
                 ));
-            }
-
-            let value = decode_info_string(&bytes[data_start..data_end]);
+            };
+            let value = decode_info_string(data);
+            // Subchunks are word-aligned; a missing final pad byte ends the list.
+            let padded = size + (size & 1);
+            rest = body.get(padded..).unwrap_or_default();
+            offset += 8 + padded;
 
             match id.as_str() {
                 Some("INAM") => metadata.title = Some(value),
@@ -184,8 +179,6 @@ impl InfoMetadata {
                 Some("IKEY") => metadata.keywords = Some(value),
                 _ => metadata.extra.push((id, value)),
             }
-
-            offset = next_offset;
         }
 
         Ok(metadata)
@@ -198,8 +191,8 @@ impl InfoMetadata {
 /// omit the terminator or use Windows-1252. We truncate at the first NUL and
 /// lossily decode whatever remains.
 fn decode_info_string(bytes: &[u8]) -> String {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).trim().to_owned()
+    let text = bytes.split(|&b| b == 0).next().unwrap_or_default();
+    String::from_utf8_lossy(text).trim().to_owned()
 }
 
 /// Parsed LIST chunk.
@@ -214,17 +207,16 @@ pub struct ListChunk<'a> {
 
 impl<'a> ListChunk<'a> {
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, WavError> {
-        if bytes.len() < 4 {
+        let Some((list_type, data)) = bytes.split_first_chunk::<4>() else {
             return Err(WavError::chunk_parsing(
                 "LIST",
                 "0",
                 format!("LIST chunk must be at least 4 bytes, got {}", bytes.len()),
             ));
-        }
-        let list_type = ChunkID::new(&[bytes[0], bytes[1], bytes[2], bytes[3]]);
+        };
         Ok(ListChunk {
-            list_type,
-            data: &bytes[4..],
+            list_type: ChunkID::new(list_type),
+            data,
         })
     }
 

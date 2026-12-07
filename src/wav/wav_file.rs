@@ -107,14 +107,28 @@ impl<'a> WavFile<'a> {
         DataChunk::from_bytes(self.data_bytes())
     }
 
+    // The ranges come from the chunk walk in `open_with_options`, which keeps every chunk inside
+    // the file, so `get` always finds them.
+
     #[inline]
     fn fmt_bytes(&self) -> &[u8] {
-        &self.data_source[self.fmt_range.clone()]
+        self.data_source
+            .as_bytes()
+            .get(self.fmt_range.clone())
+            .unwrap_or_default()
     }
 
     #[inline]
     fn data_bytes(&self) -> &[u8] {
-        &self.data_source[self.data_range.clone()]
+        self.data_source
+            .as_bytes()
+            .get(self.data_range.clone())
+            .unwrap_or_default()
+    }
+
+    /// The body of a chunk found by the chunk walk.
+    fn chunk_body(&self, desc: &ChunkDesc) -> &[u8] {
+        self.data_source.as_bytes().get(desc.data_range()).unwrap_or_default()
     }
 
     /// Parse the FACT chunk, if present.
@@ -124,7 +138,7 @@ impl<'a> WavFile<'a> {
         self.chunks
             .iter()
             .find(|c| c.id == FACT_CHUNK)
-            .map(|desc| FactChunk::from_bytes(&self.data_source[desc.data_range()]).map_err(AudioIOError::WavError))
+            .map(|desc| FactChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
             .transpose()
     }
 
@@ -136,7 +150,7 @@ impl<'a> WavFile<'a> {
         self.chunks
             .iter()
             .find(|c| c.id == LIST_CHUNK)
-            .map(|desc| ListChunk::from_bytes(&self.data_source[desc.data_range()]).map_err(AudioIOError::WavError))
+            .map(|desc| ListChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
             .transpose()
     }
 
@@ -147,7 +161,7 @@ impl<'a> WavFile<'a> {
         self.chunks
             .iter()
             .find(|c| c.id == CUE_CHUNK)
-            .map(|desc| CueChunk::from_bytes(&self.data_source[desc.data_range()]).map_err(AudioIOError::WavError))
+            .map(|desc| CueChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
             .transpose()
     }
 
@@ -158,7 +172,7 @@ impl<'a> WavFile<'a> {
         self.chunks
             .iter()
             .find(|c| c.id == SMPL_CHUNK)
-            .map(|desc| SmplChunk::from_bytes(&self.data_source[desc.data_range()]).map_err(AudioIOError::WavError))
+            .map(|desc| SmplChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
             .transpose()
     }
 
@@ -169,14 +183,8 @@ impl<'a> WavFile<'a> {
         self.chunks
             .iter()
             .find(|c| c.id == BEXT_CHUNK)
-            .map(|desc| BextChunk::from_bytes(&self.data_source[desc.data_range()]).map_err(AudioIOError::WavError))
+            .map(|desc| BextChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
             .transpose()
-    }
-
-    #[allow(dead_code)]
-    fn chunk_bytes(&self, chunk: &ChunkDesc) -> &[u8] {
-        // Return entire chunk including header (8 bytes) + logical data (no padding)
-        &self.data_source[chunk.offset..chunk.offset + 8 + chunk.logical_size]
     }
 
     pub const fn total_samples(&self) -> usize {
@@ -289,6 +297,7 @@ impl<'a> AudioFileMetadata for WavFile<'a> {
 }
 
 impl<'a> AudioFile for WavFile<'a> {
+    #[deny(clippy::indexing_slicing)]
     fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> AudioIOResult<Self>
     where
         Self: Sized,
@@ -364,8 +373,8 @@ impl<'a> AudioFile for WavFile<'a> {
                 ));
             }
             let ds64_size = u32::from_le_bytes(bytes_at(bytes, 16, "ds64 chunk size")?) as usize;
-            let end = (20 + ds64_size).min(bytes.len());
-            Some(Ds64::from_bytes(&bytes[20..end])?)
+            let body = bytes.get(20..).unwrap_or_default();
+            Some(Ds64::from_bytes(body.get(..ds64_size).unwrap_or(body))?)
         } else {
             None
         };
@@ -399,21 +408,8 @@ impl<'a> AudioFile for WavFile<'a> {
         let mut offset = 12;
 
         while offset + 8 <= bytes.len() {
-            let id = ChunkID::new(bytes[offset..offset + 4].try_into().map_err(|_| {
-                AudioIOError::corrupted_data(
-                    "Cannot read chunk ID",
-                    "Insufficient data for chunk header",
-                    ErrorPosition::new(offset).with_description("chunk ID bytes"),
-                )
-            })?);
-            let size_bytes = bytes[offset + 4..offset + 8].try_into().map_err(|_| {
-                AudioIOError::corrupted_data(
-                    "Cannot read chunk size",
-                    "Insufficient data for chunk header",
-                    ErrorPosition::new(offset + 4).with_description("chunk size bytes"),
-                )
-            })?;
-            let declared_size_32 = u32::from_le_bytes(size_bytes);
+            let id = ChunkID::new(&bytes_at(bytes, offset, "chunk ID")?);
+            let declared_size_32 = u32::from_le_bytes(bytes_at(bytes, offset + 4, "chunk size")?);
             // In an RF64/BW64 file, a chunk declaring 0xFFFFFFFF stores its true
             // 64-bit size in the ds64 chunk (the data chunk always; others via table).
             let declared_size = match &ds64 {
@@ -458,7 +454,9 @@ impl<'a> AudioFile for WavFile<'a> {
             Some(fmt_chunk) => {
                 let start = fmt_chunk.offset + 8; // skip 8-byte header
                 let end = start + fmt_chunk.logical_size; // exclude padding if any
-                let fmt_chunk = FmtChunk::from_bytes_validated(&bytes[start..end]).map_err(AudioIOError::WavError)?;
+                // The chunk walk clamped every chunk to the bytes present.
+                let fmt_bytes = bytes.get(start..end).unwrap_or_default();
+                let fmt_chunk = FmtChunk::from_bytes_validated(fmt_bytes).map_err(AudioIOError::WavError)?;
                 let sample_type = fmt_chunk.actual_sample_type()?;
                 let companding = fmt_chunk.companding();
                 let is_adpcm = fmt_chunk.format_code().is_adpcm();
@@ -489,10 +487,10 @@ impl<'a> AudioFile for WavFile<'a> {
         };
 
         let total_samples = {
-            let data_chunk = DataChunk::from_bytes(&bytes[data_range.clone()]);
+            let data_chunk = DataChunk::from_bytes(bytes.get(data_range.clone()).unwrap_or_default());
             if is_adpcm {
                 // ADPCM expands a variable number of samples per block.
-                let fmt_chunk = FmtChunk::from_bytes(&bytes[fmt_range.clone()])?;
+                let fmt_chunk = FmtChunk::from_bytes(bytes.get(fmt_range.clone()).unwrap_or_default())?;
                 crate::wav::adpcm::decoded_sample_count(&fmt_chunk, data_chunk.len())
             } else if companding.is_some() {
                 // Companded data is one byte per (decoded) sample.
@@ -546,6 +544,7 @@ pub(crate) enum WavEncoding {
 
 /// [`parse_wav_header_streaming`], and how the samples are stored. The sample count is that of the
 /// decoded samples for companded and ADPCM data.
+#[deny(clippy::indexing_slicing)]
 pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
     reader: &mut R,
 ) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {

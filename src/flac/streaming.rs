@@ -151,6 +151,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     }
 
     /// Create a new streaming FLAC reader with an associated path.
+    #[deny(clippy::indexing_slicing)]
     pub fn new_with_path(mut reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
         // Tracked manually (rather than via `Seek::stream_position`) so this
         // constructor works for any `Read` source, not just `Read + Seek`.

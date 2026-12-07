@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing)]
+
 //! `ds64` chunk parsing for RF64/BW64 files (EBU Tech 3306 / ITU-R BS.2088).
 //!
 //! An RF64/BW64 file is a RIFF/WAVE file whose 32-bit size fields have outgrown
