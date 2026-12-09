@@ -37,7 +37,7 @@ fn read_dispatches_on_contents_not_extension() {
     assert_eq!(back.samples_per_channel(), audio.samples_per_channel());
 
     let base = info(&lying_path).expect("info on mismatched extension");
-    assert_eq!(base.file_type, FileType::WAV);
+    assert_eq!(base.format, audio_samples_io::Format::Wav);
 
     std::fs::remove_file(&lying_path).ok();
 }
@@ -67,7 +67,7 @@ fn unreadable_path_falls_back_to_extension() {
     std::fs::remove_file(&missing).ok();
     let err = read::<_, i16>(&missing).expect_err("missing file should not read");
     assert!(
-        matches!(err, audio_samples_io::AudioIOError::Io(_)),
+        matches!(err, audio_samples_io::Error::Io(_)),
         "expected Io error, got: {err:?}"
     );
 }

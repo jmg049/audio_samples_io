@@ -33,7 +33,7 @@ use audio_samples::{
 use ndarray::{ArrayView2, Axis};
 
 #[cfg(any(feature = "wav", feature = "flac"))]
-use crate::error::AudioIOResult;
+use crate::error::Result;
 
 /// Each thread of a file transfer gets at least this many bytes: below it, starting a thread
 /// costs more than it saves.
@@ -797,7 +797,7 @@ pub(crate) fn write_interleaved_le<T, U, W>(
     prefix: &[u8],
     view: ArrayView2<'_, T>,
     file_offset: u64,
-) -> AudioIOResult<usize>
+) -> Result<usize>
 where
     T: StandardSample + ConvertTo<U> + 'static,
     U: StandardSample + 'static,

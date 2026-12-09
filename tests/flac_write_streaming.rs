@@ -18,14 +18,14 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use audio_samples::{AudioSamples, channels, nzu, sample_rate, sine_wave};
-use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+use audio_samples_io::traits::AudioWriter;
 use audio_samples_io::{create_streamed_flac, create_streamed_flac_writer, info, read};
 
 fn tmp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(name)
 }
 
-/// A single chunk written and finalized round-trips with the right structure.
+/// A single chunk written and finished round-trips with the right structure.
 #[test]
 fn stream_write_single_chunk_roundtrips() {
     let sr = sample_rate!(44100);
@@ -35,11 +35,9 @@ fn stream_write_single_chunk_roundtrips() {
     let path = tmp("aio_flac_stream_single.flac");
     {
         let mut writer = create_streamed_flac::<_, i16>(&path, 1, 44100).expect("create streaming FLAC writer");
-        let n = writer.write_frames(&audio).expect("write_frames");
-        assert_eq!(n, expected, "write_frames should report frames written");
-        writer.finalize().expect("finalize");
-        assert!(writer.is_finalized());
-        assert_eq!(writer.frames_written(), expected);
+        writer.write(&audio).expect("write");
+        assert_eq!(writer.frames_written(), expected as u64);
+        writer.finish().expect("finish");
     }
 
     let back = read::<_, i16>(&path).expect("read back streamed FLAC");
@@ -51,7 +49,7 @@ fn stream_write_single_chunk_roundtrips() {
 }
 
 /// Many chunks spanning multiple full blocks plus a trailing partial block accumulate
-/// correctly across `write_frames` calls.
+/// correctly across `write` calls.
 #[test]
 fn stream_write_multi_chunk_accumulates() {
     let sr = sample_rate!(44100);
@@ -66,15 +64,15 @@ fn stream_write_multi_chunk_accumulates() {
     let path = tmp("aio_flac_stream_multi.flac");
     {
         let mut writer = create_streamed_flac::<_, i16>(&path, 1, 44100).expect("create writer");
-        writer.write_frames(&chunk_a).expect("write a");
-        writer.write_frames(&chunk_b).expect("write b");
-        writer.write_frames(&chunk_c).expect("write c");
-        writer.finalize().expect("finalize");
-        assert_eq!(writer.frames_written(), expected);
+        writer.write(&chunk_a).expect("write a");
+        writer.write(&chunk_b).expect("write b");
+        writer.write(&chunk_c).expect("write c");
+        assert_eq!(writer.frames_written(), expected as u64);
+        writer.finish().expect("finish");
     }
 
     let meta = info(&path).expect("info on streamed FLAC");
-    assert_eq!(meta.channels, 1);
+    assert_eq!(meta.channels.get(), 1);
     assert_eq!(meta.sample_rate.get(), 44100);
 
     let back = read::<_, i16>(&path).expect("read back");
@@ -92,12 +90,12 @@ fn stream_write_stereo_roundtrips() {
     let path = tmp("aio_flac_stream_stereo.flac");
     {
         let mut writer = create_streamed_flac::<_, i16>(&path, 2, 48000).expect("create writer");
-        writer.write_frames(&audio).expect("write stereo");
-        writer.finalize().expect("finalize");
+        writer.write(&audio).expect("write stereo");
+        writer.finish().expect("finish");
     }
 
     let meta = info(&path).expect("info");
-    assert_eq!(meta.channels, 2);
+    assert_eq!(meta.channels.get(), 2);
     assert_eq!(meta.sample_rate.get(), 48000);
 
     let back = read::<_, i16>(&path).expect("read back stereo");
@@ -117,8 +115,8 @@ fn stream_write_f32_24bit_roundtrips() {
     let path = tmp("aio_flac_stream_f32.flac");
     {
         let mut writer = create_streamed_flac::<_, f32>(&path, 1, 44100).expect("create writer");
-        writer.write_frames(&audio).expect("write f32");
-        writer.finalize().expect("finalize");
+        writer.write(&audio).expect("write f32");
+        writer.finish().expect("finish");
     }
 
     let back = read::<_, f32>(&path).expect("read back f32");
@@ -139,8 +137,8 @@ fn stream_write_in_memory_cursor() {
     {
         let cursor = Cursor::new(&mut buffer);
         let mut writer = create_streamed_flac_writer::<_, i16>(cursor, 1, 22050).expect("create cursor writer");
-        writer.write_frames(&audio).expect("write");
-        writer.finalize().expect("finalize");
+        writer.write(&audio).expect("write");
+        writer.finish().expect("finish");
     }
 
     assert_eq!(&buffer[0..4], b"fLaC", "stream should start with the FLAC marker");
@@ -161,30 +159,13 @@ fn stream_write_channel_mismatch_errors() {
 
     let path = tmp("aio_flac_stream_mismatch.flac");
     let mut writer = create_streamed_flac::<_, i16>(&path, 2, 44100).expect("create stereo writer");
-    let result = writer.write_frames(&mono);
+    let result = writer.write(&mono);
     assert!(
         result.is_err(),
         "writing mono frames to a 2-channel writer should error"
     );
-    // Finalize so the file is valid/closed, then clean up.
-    writer.finalize().ok();
-    drop(writer);
-    std::fs::remove_file(&path).ok();
-}
-
-/// `finalize()` is idempotent.
-#[test]
-fn stream_write_finalize_idempotent() {
-    let sr = sample_rate!(44100);
-    let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.02), sr, 0.5).expect("generate signal");
-
-    let path = tmp("aio_flac_stream_idem.flac");
-    let mut writer = create_streamed_flac::<_, i16>(&path, 1, 44100).expect("create writer");
-    writer.write_frames(&audio).expect("write");
-    writer.finalize().expect("first finalize");
-    writer.finalize().expect("second finalize should be a no-op");
-    assert!(writer.is_finalized());
-    drop(writer);
+    // Finish so the file is complete, then clean up.
+    writer.finish().ok();
     std::fs::remove_file(&path).ok();
 }
 
@@ -203,8 +184,8 @@ fn unified_create_streamed_dispatches_by_extension() {
         let path = tmp(&format!("aio_unified_stream.{ext}"));
         {
             let mut writer = create_streamed::<_, i16>(&path, 1, 44100).expect("create_streamed");
-            writer.write_frames(&audio).expect("write");
-            writer.finalize().expect("finalize");
+            writer.write(&audio).expect("write");
+            writer.finish().expect("finish");
         }
         let back = read::<_, i16>(&path).expect("read back");
         assert_eq!(back.sample_rate(), sr, "sample rate for .{ext}");
@@ -235,8 +216,8 @@ fn unified_create_streamed_with_explicit_format() {
         {
             let cursor = Cursor::new(&mut buf);
             let mut writer = create_streamed_with::<_, i16>(cursor, 1, 44100, format).expect("create_with");
-            writer.write_frames(&audio).expect("write");
-            writer.finalize().expect("finalize");
+            writer.write(&audio).expect("write");
+            writer.finish().expect("finish");
         }
         assert_eq!(&buf[0..4], magic, "magic bytes for {format:?}");
 

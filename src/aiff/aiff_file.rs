@@ -20,14 +20,13 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use audio_samples::{AudioSamples, I24, traits::StandardSample};
 
 use crate::aiff::extended::{decode_extended, encode_extended};
-use crate::error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at};
-use crate::traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioInfoMarker};
-use crate::types::{AudioDataSource, BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType};
+use crate::error::{Error, Result, ErrorPosition, bytes_at};
+use crate::traits::{AudioFile, AudioFileRead};
+use crate::types::{AudioDataSource, OpenOptions, ValidatedSampleType};
 
 /// How the SSND payload is encoded, derived from form type + compression code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +48,7 @@ pub(crate) enum SoundEncoding {
 pub(crate) fn resolve_encoding(
     compression: &[u8; 4],
     bits_per_sample: u16,
-) -> AudioIOResult<(SoundEncoding, ValidatedSampleType)> {
+) -> Result<(SoundEncoding, ValidatedSampleType)> {
     match compression {
         b"NONE" | b"twos" | b"in24" | b"in32" => Ok((
             SoundEncoding::PcmBigEndian,
@@ -59,7 +58,7 @@ pub(crate) fn resolve_encoding(
                 17..=24 => ValidatedSampleType::I24,
                 25..=32 => ValidatedSampleType::I32,
                 other => {
-                    return Err(AudioIOError::unsupported_format(format!(
+                    return Err(Error::unsupported_format(format!(
                         "Unsupported AIFF bit depth: {other}"
                     )));
                 },
@@ -68,7 +67,7 @@ pub(crate) fn resolve_encoding(
         b"sowt" => Ok((SoundEncoding::PcmLittleEndian, ValidatedSampleType::I16)),
         b"fl32" | b"FL32" => Ok((SoundEncoding::Float32, ValidatedSampleType::F32)),
         b"fl64" | b"FL64" => Ok((SoundEncoding::Float64, ValidatedSampleType::F64)),
-        other => Err(AudioIOError::unsupported_format(format!(
+        other => Err(Error::unsupported_format(format!(
             "Unsupported AIFF-C compression type: {:?}",
             String::from_utf8_lossy(other)
         ))),
@@ -81,11 +80,11 @@ pub(crate) fn check_frame_size(
     channels: u16,
     sample_type: ValidatedSampleType,
     sample_rate: NonZeroU32,
-) -> AudioIOResult<()> {
+) -> Result<()> {
     let block_align = u32::from(channels) * sample_type.bytes_per_sample().get() as u32;
     if block_align > u32::from(u16::MAX) || u64::from(block_align) * u64::from(sample_rate.get()) > u64::from(u32::MAX)
     {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "Invalid COMM chunk",
             format!(
                 "{channels} channels of {sample_type:?} at {} Hz give a frame or byte rate too large for any AIFF file",
@@ -131,19 +130,6 @@ where
     }
 }
 
-/// AIFF-specific metadata returned by [`AudioFileMetadata::specific_info`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AiffFileInfo {
-    /// `AIFF` or `AIFC`.
-    pub form_type: [u8; 4],
-    /// AIFF-C compression code (`NONE` for plain AIFF).
-    pub compression: [u8; 4],
-    /// Chunk ids found in the file, in order.
-    pub available_chunks: Vec<[u8; 4]>,
-}
-
-impl AudioInfoMarker for AiffFileInfo {}
-
 /// An AIFF/AIFF-C file, fully loaded or memory-mapped.
 #[derive(Debug)]
 pub struct AiffFile<'a> {
@@ -151,7 +137,6 @@ pub struct AiffFile<'a> {
     file_path: PathBuf,
     form_type: [u8; 4],
     compression: [u8; 4],
-    available_chunks: Vec<[u8; 4]>,
     channels: u16,
     num_frames: usize,
     bits_per_sample: u16,
@@ -162,21 +147,21 @@ pub struct AiffFile<'a> {
     sound_range: std::ops::Range<usize>,
 }
 
-pub(crate) fn be_u32(bytes: &[u8], at: usize, what: &str) -> AudioIOResult<u32> {
+pub(crate) fn be_u32(bytes: &[u8], at: usize, what: &str) -> Result<u32> {
     bytes_at(bytes, at, what).map(u32::from_be_bytes)
 }
 
-pub(crate) fn be_u16(bytes: &[u8], at: usize, what: &str) -> AudioIOResult<u16> {
+pub(crate) fn be_u16(bytes: &[u8], at: usize, what: &str) -> Result<u16> {
     bytes_at(bytes, at, what).map(u16::from_be_bytes)
 }
 
 impl<'a> AiffFile<'a> {
     #[deny(clippy::indexing_slicing)]
-    fn parse(data_source: AudioDataSource<'a>, file_path: PathBuf) -> AudioIOResult<Self> {
+    fn parse(data_source: AudioDataSource<'a>, file_path: PathBuf) -> Result<Self> {
         let bytes = data_source.as_bytes();
 
         if bytes.len() < 12 {
-            return Err(AudioIOError::corrupted_data(
+            return Err(Error::corrupted_data(
                 "File too small to be a valid AIFF file",
                 format!("File size: {}", bytes.len()),
                 ErrorPosition::new(0).with_description("start of file"),
@@ -184,7 +169,7 @@ impl<'a> AiffFile<'a> {
         }
         let form_id: [u8; 4] = bytes_at(bytes, 0, "FORM id")?;
         if &form_id != b"FORM" {
-            return Err(AudioIOError::corrupted_data(
+            return Err(Error::corrupted_data(
                 "Data does not start with FORM header",
                 format!("Found: {form_id:?}"),
                 ErrorPosition::new(0).with_description("FORM header at file start"),
@@ -193,7 +178,7 @@ impl<'a> AiffFile<'a> {
         let form_type: [u8; 4] = bytes_at(bytes, 8, "FORM type")?;
         let is_aifc = &form_type == b"AIFC";
         if &form_type != b"AIFF" && !is_aifc {
-            return Err(AudioIOError::corrupted_data(
+            return Err(Error::corrupted_data(
                 "FORM type is not AIFF or AIFC",
                 format!("Found: {:?}", form_type),
                 ErrorPosition::new(8).with_description("FORM type"),
@@ -216,7 +201,7 @@ impl<'a> AiffFile<'a> {
             match &id {
                 b"COMM" => {
                     if size < 18 {
-                        return Err(AudioIOError::corrupted_data(
+                        return Err(Error::corrupted_data(
                             "COMM chunk too small",
                             format!("Expected at least 18 bytes, found {size}"),
                             ErrorPosition::new(body_start).with_description("COMM chunk body"),
@@ -236,7 +221,7 @@ impl<'a> AiffFile<'a> {
                 },
                 b"SSND" => {
                     if size < 8 {
-                        return Err(AudioIOError::corrupted_data(
+                        return Err(Error::corrupted_data(
                             "SSND chunk too small",
                             format!("Expected at least 8 bytes, found {size}"),
                             ErrorPosition::new(body_start).with_description("SSND chunk body"),
@@ -247,7 +232,7 @@ impl<'a> AiffFile<'a> {
                     let sound_start = body_start + 8 + data_offset;
                     let sound_end = (body_start + size).min(bytes.len());
                     if sound_start > sound_end {
-                        return Err(AudioIOError::corrupted_data(
+                        return Err(Error::corrupted_data(
                             "SSND offset runs past the chunk",
                             format!("offset {data_offset} with chunk size {size}"),
                             ErrorPosition::new(body_start).with_description("SSND offset field"),
@@ -263,14 +248,14 @@ impl<'a> AiffFile<'a> {
         }
 
         let (channels, num_frames, bits_per_sample, rate, compression) = comm.ok_or_else(|| {
-            AudioIOError::corrupted_data(
+            Error::corrupted_data(
                 "COMM chunk not found in AIFF file",
                 format!("Found chunks: {available_chunks:?}"),
                 ErrorPosition::new(12).with_description("chunk data section"),
             )
         })?;
         let mut sound_range = sound_range.ok_or_else(|| {
-            AudioIOError::corrupted_data(
+            Error::corrupted_data(
                 "SSND chunk not found in AIFF file",
                 format!("Found chunks: {available_chunks:?}"),
                 ErrorPosition::new(12).with_description("chunk data section"),
@@ -278,13 +263,13 @@ impl<'a> AiffFile<'a> {
         })?;
 
         if channels == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Invalid channel count",
                 "COMM declares zero channels",
             ));
         }
         let sample_rate = NonZeroU32::new(rate.round() as u32).ok_or_else(|| {
-            AudioIOError::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz"))
+            Error::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz"))
         })?;
 
         let (encoding, sample_type) = resolve_encoding(&compression, bits_per_sample)?;
@@ -303,7 +288,6 @@ impl<'a> AiffFile<'a> {
             file_path,
             form_type,
             compression,
-            available_chunks,
             channels,
             num_frames,
             bits_per_sample,
@@ -325,7 +309,7 @@ impl<'a> AiffFile<'a> {
     }
 
     /// Decode the sound data into planar samples of type `T`.
-    fn decode_planar<T>(&self) -> AudioIOResult<Vec<T>>
+    fn decode_planar<T>(&self) -> Result<Vec<T>>
     where
         T: StandardSample + 'static,
     {
@@ -350,11 +334,11 @@ impl<'a> AiffFile<'a> {
 }
 
 impl<'a> AudioFile for AiffFile<'a> {
-    fn open<P: AsRef<Path>>(fp: P) -> AudioIOResult<Self> {
+    fn open<P: AsRef<Path>>(fp: P) -> Result<Self> {
         Self::open_with_options(fp, OpenOptions::default())
     }
 
-    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> AudioIOResult<Self> {
+    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> Result<Self> {
         let path = fp.as_ref().to_path_buf();
         let file = std::fs::File::open(&path)?;
         Self::from_file(file, path, options)
@@ -370,8 +354,21 @@ impl<'a> AudioFile for AiffFile<'a> {
 }
 
 impl<'a> AiffFile<'a> {
+    /// The file's [`AudioInfo`](crate::AudioInfo).
+    pub(crate) fn audio_info(&self) -> Result<crate::AudioInfo> {
+        crate::aiff::audio_info(
+            self.channels,
+            self.sample_rate,
+            self.sample_type,
+            self.bits_per_sample,
+            self.num_frames,
+            self.form_type,
+            self.compression,
+        )
+    }
+
     /// Parse an open AIFF file, mapped or read into memory as `options` say.
-    pub(crate) fn from_file(file: std::fs::File, path: PathBuf, options: OpenOptions) -> AudioIOResult<Self> {
+    pub(crate) fn from_file(file: std::fs::File, path: PathBuf, options: OpenOptions) -> Result<Self> {
         let file_size = file.metadata()?.len();
 
         let data_source = if options.use_memory_map && file_size <= crate::MAX_MMAP_SIZE {
@@ -388,19 +385,16 @@ impl<'a> AiffFile<'a> {
     }
 }
 
-impl<'a> AudioFileMetadata for AiffFile<'a> {
-    fn open_metadata<P: AsRef<Path>>(path: P) -> AudioIOResult<Self> {
-        Self::open_with_options(path, OpenOptions::default())
-    }
-
-    fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
+impl<'a> AiffFile<'a> {
+    #[cfg(feature = "numpy")]
+    pub(crate) fn base_info(&self) -> Result<crate::types::BaseAudioInfo> {
         let bytes_per_sample = self.sample_type.bytes_per_sample().get() as u16;
         // `check_frame_size` proved at parse time that neither product overflows.
         let block_align = self.channels * bytes_per_sample;
         let byte_rate = self.sample_rate.get() * block_align as u32;
-        let duration = Duration::from_secs_f64(self.num_frames as f64 / self.sample_rate.get() as f64);
+        let duration = std::time::Duration::from_secs_f64(self.num_frames as f64 / self.sample_rate.get() as f64);
 
-        Ok(BaseAudioInfo::new(
+        Ok(crate::types::BaseAudioInfo::new(
             self.sample_rate,
             self.channels,
             self.bits_per_sample,
@@ -409,52 +403,28 @@ impl<'a> AudioFileMetadata for AiffFile<'a> {
             block_align,
             self.total_samples(),
             duration,
-            FileType::AIFF,
+            crate::types::FileType::AIFF,
             self.sample_type.into(),
         ))
     }
 
-    fn specific_info(&self) -> impl AudioInfoMarker {
-        AiffFileInfo {
-            form_type: self.form_type,
-            compression: self.compression,
-            available_chunks: self.available_chunks.clone(),
-        }
-    }
-
-    fn file_type(&self) -> FileType {
-        FileType::AIFF
-    }
-
-    fn file_path(&self) -> &Path {
+    /// The path the file was opened from, as given to the constructor.
+    pub fn file_path(&self) -> &Path {
         &self.file_path
     }
 
-    fn total_samples(&self) -> usize {
+    #[cfg(feature = "numpy")]
+    pub(crate) fn total_samples(&self) -> usize {
         self.num_frames * self.channels as usize
     }
 
-    fn duration(&self) -> AudioIOResult<Duration> {
-        Ok(Duration::from_secs_f64(
-            self.num_frames as f64 / self.sample_rate.get() as f64,
-        ))
-    }
-
-    fn samples_per_channel(&self) -> AudioIOResult<usize> {
-        Ok(self.num_frames)
-    }
-
-    fn sample_type(&self) -> ValidatedSampleType {
-        self.sample_type
-    }
-
-    fn num_channels(&self) -> u16 {
+    pub(crate) fn num_channels(&self) -> u16 {
         self.channels
     }
 }
 
 impl<'a> AudioFileRead<'a> for AiffFile<'a> {
-    fn read<T>(&'a self) -> AudioIOResult<AudioSamples<'a, T>>
+    fn read<T>(&'a self) -> Result<AudioSamples<'a, T>>
     where
         T: StandardSample + 'static,
     {
@@ -465,19 +435,19 @@ impl<'a> AudioFileRead<'a> for AiffFile<'a> {
             AudioSamples::new_mono(arr, self.sample_rate).map_err(Into::into)
         } else {
             let arr = ndarray::Array2::from_shape_vec((self.channels as usize, self.num_frames), flat)
-                .map_err(|e| AudioIOError::corrupted_data_simple("Array shape error", e.to_string()))?;
+                .map_err(|e| Error::corrupted_data_simple("Array shape error", e.to_string()))?;
             AudioSamples::new_multi_channel(arr, self.sample_rate).map_err(Into::into)
         }
     }
 
-    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> AudioIOResult<()>
+    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> Result<()>
     where
         T: StandardSample + 'static,
     {
         crate::traits::check_read_buffer(audio, usize::from(self.num_channels()), self.sample_rate.get())?;
         let decoded = self.read::<T>()?;
         if decoded.total_samples() != audio.total_samples() {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Sample count mismatch",
                 format!(
                     "AIFF has {} samples, buffer has {}",
@@ -493,7 +463,7 @@ impl<'a> AudioFileRead<'a> for AiffFile<'a> {
         // A one-channel buffer made with `zeros_multi` keeps its layout.
         let samples = decoded
             .as_slice()
-            .ok_or_else(|| AudioIOError::corrupted_data_simple("Layout mismatch", "expected one channel"))?
+            .ok_or_else(|| Error::corrupted_data_simple("Layout mismatch", "expected one channel"))?
             .to_vec();
         crate::traits::fill_planar(audio, samples, 1)
     }
@@ -509,7 +479,7 @@ const AIFC_VERSION_1: u32 = 0xA280_5140;
 /// Write `audio` as an AIFF (integer types) or AIFF-C (`fl32`/`fl64` for float
 /// types) file. Samples are written interleaved big-endian, the format's
 /// native layout; `u8` audio is converted to AIFF's signed 8-bit convention.
-pub fn write_aiff<W, T>(mut writer: W, audio: &AudioSamples<T>) -> AudioIOResult<()>
+pub fn write_aiff<W, T>(mut writer: W, audio: &AudioSamples<T>) -> Result<()>
 where
     W: std::io::Write,
     T: StandardSample + 'static,
@@ -517,14 +487,14 @@ where
     use std::any::TypeId;
 
     let channels = u16::try_from(audio.num_channels().get()).map_err(|_| {
-        AudioIOError::unsupported_format(format!(
+        Error::unsupported_format(format!(
             "An AIFF file holds at most 65535 channels; the audio has {}",
             audio.num_channels()
         ))
     })?;
     let frames = audio.samples_per_channel().get();
     let frames_u32 = u32::try_from(frames).map_err(|_| {
-        AudioIOError::unsupported_format(format!(
+        Error::unsupported_format(format!(
             "An AIFF file holds at most 2^32 - 1 frames; the audio has {frames}"
         ))
     })?;
@@ -544,7 +514,7 @@ where
     } else if t == TypeId::of::<f64>() {
         ValidatedSampleType::F64
     } else {
-        return Err(AudioIOError::unsupported_format(
+        return Err(Error::unsupported_format(
             "No AIFF encoding for this sample type".to_string(),
         ));
     };
@@ -617,7 +587,7 @@ pub(crate) fn write_aiff_header<W: std::io::Write>(
     sample_rate: u32,
     sample_type: ValidatedSampleType,
     data_size: usize,
-) -> AudioIOResult<()> {
+) -> Result<()> {
     let is_float = matches!(sample_type, ValidatedSampleType::F32 | ValidatedSampleType::F64);
     let bits = sample_type.bits_per_sample().get() as u16;
     let layout = AiffHeaderLayout::new(sample_type);
@@ -628,7 +598,7 @@ pub(crate) fn write_aiff_header<W: std::io::Write>(
     let ssnd_body_len = 8 + data_size as u64;
     let form_size = layout.len - 8 + data_size as u64 + (data_size as u64 & 1);
     let (Ok(form_size), Ok(ssnd_body_len)) = (u32::try_from(form_size), u32::try_from(ssnd_body_len)) else {
-        return Err(AudioIOError::unsupported_format(format!(
+        return Err(Error::unsupported_format(format!(
             "An AIFF file holds at most 4 GiB; this one would take {} bytes",
             form_size + 8
         )));

@@ -58,10 +58,10 @@ cargo add audio_samples_io
 ```rust
 use std::time::Duration;
 
-use audio_samples_io::error::AudioIOResult;
+use audio_samples_io::error::Result;
 use audio_samples::{AudioSamples, sample_rate, sine_wave};
 
-pub fn main() -> AudioIOResult<()> {
+pub fn main() -> Result<()> {
     // create and write a basic signal and read it back
     let sine_wave: AudioSamples<f32> =
         sine_wave::<f32>(440.0, Duration::from_secs_f64(10.0), sample_rate!(44100), 1.0)?;

@@ -78,11 +78,11 @@
 )]
 #![cfg_attr(
     any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
-    doc = r#" | Stream any supported file | [`open_streamed_any`] (reads samples), [`open_streamed_dyn`] (trait object, no samples) |"#
+    doc = r#" | Stream any supported file | [`open_streamed_any`] |"#
 )]
 #![cfg_attr(
     not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
-    doc = r#" | Stream any supported file | `open_streamed_any` (reads samples), [`open_streamed_dyn`] (trait object, no samples) |"#
+    doc = r#" | Stream any supported file | `open_streamed_any` |"#
 )]
 #![cfg_attr(
     any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
@@ -122,9 +122,8 @@
 //! A streamed reader parses the header when it is opened and decodes frames only
 //! when asked, into a buffer you allocate once, so memory use does not depend on
 //! the file's length. A streamed writer takes blocks of frames and fills in the
-//! sizes in the header when it is finalised. The readers implement
-//! [`AudioStreamReader`] (position, seeking, format) and the writers
-//! [`AudioStreamWriter`](traits::AudioStreamWriter) and [`AudioStreamWrite`](traits::AudioStreamWrite);
+//! sizes in the header when it is finished. The readers implement [`AudioReader`] (position,
+//! seeking, the file's [`AudioInfo`], reading into a buffer) and the writers [`AudioWriter`];
 #![cfg_attr(
     any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
     doc = r#" [`StreamedAudioReader`] reads and [`StreamedAudioWriter`] writes WAV, FLAC, AIFF or Ogg Opus through one type."#
@@ -140,7 +139,7 @@
 //! use std::time::Duration;
 //!
 //! use audio_samples::{AudioSamples, nzu, sample_rate, sine_wave};
-//! use audio_samples_io::{FileType, open_streamed_reader, write_with};
+//! use audio_samples_io::{AudioReader, FileType, open_streamed_reader, write_with};
 //!
 //! // One second of a 440 Hz tone, written as WAV into memory.
 //! let tone = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5)?;
@@ -151,12 +150,16 @@
 //! let mut stream = open_streamed_reader(Cursor::new(bytes))?;
 //! let mut block = AudioSamples::<f32>::zeros_mono(nzu!(4096), sample_rate!(44100));
 //! let mut frames = 0;
-//! while stream.remaining_frames() > 0 {
-//!     frames += stream.read_frames_into(&mut block, nzu!(4096))?;
+//! loop {
+//!     let n = stream.read_into(&mut block, nzu!(4096))?;
+//!     if n == 0 {
+//!         break;
+//!     }
+//!     frames += n;
 //! }
 //! assert_eq!(frames, 44_100);
 //! # }
-//! # Ok::<(), audio_samples_io::AudioIOError>(())
+//! # Ok::<(), audio_samples_io::Error>(())
 //! ```
 //!
 //! ## Feature flags
@@ -240,6 +243,8 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod error;
+pub mod format;
+mod info;
 pub mod traits;
 pub mod types;
 
@@ -313,8 +318,10 @@ pub use crate::python::read_pyarray;
 #[cfg(all(feature = "numpy", target_endian = "little"))]
 pub use crate::python::{NativeAudioArray, read_pyarray_native};
 pub use crate::{
-    error::{AudioIOError, AudioIOResult},
-    traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioStreamReader},
+    error::{Error, Result},
+    format::{Codec, Format, ParseFormatError},
+    info::{AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, OpusDetails, WavDetails},
+    traits::{AudioFile, AudioFileRead, AudioReader, AudioWriter},
     types::{BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType, WriteOptions},
 };
 
@@ -343,15 +350,12 @@ impl<WS> WriteSeek for WS where WS: Write + Seek {}
 /// Makes one small buffered read (the first 64 KB, which covers any WAV or FLAC header) and
 /// does not map the file. This is much cheaper than [`info`] when only the sample type is
 /// needed, such as when choosing the type to read into.
-pub fn peek_native_type<P: AsRef<Path>>(fp: P) -> AudioIOResult<ValidatedSampleType> {
+pub fn peek_native_type<P: AsRef<Path>>(fp: P) -> Result<ValidatedSampleType> {
     let (format, src) = registry::open(fp.as_ref());
     #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = src;
     registry::dispatch!(format,
         B => B::native_type(src?),
-        other => Err(AudioIOError::unsupported_format(format!(
-            "peek_native_type does not support: {other:?}"
-        ))),
     )
 }
 
@@ -364,15 +368,12 @@ pub fn peek_native_type<P: AsRef<Path>>(fp: P) -> AudioIOResult<ValidatedSampleT
 /// # Errors
 ///
 /// An I/O error, a file that does not parse, or a format whose feature is not enabled.
-pub fn info<P: AsRef<Path>>(fp: P) -> AudioIOResult<BaseAudioInfo> {
+pub fn info<P: AsRef<Path>>(fp: P) -> Result<AudioInfo> {
     let (format, src) = registry::open(fp.as_ref());
     #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = src;
     registry::dispatch!(format,
         B => B::info(src?),
-        other => Err(AudioIOError::unsupported_format(format!(
-            "Unsupported file format: {other:?}"
-        ))),
     )
 }
 
@@ -389,14 +390,14 @@ pub fn info<P: AsRef<Path>>(fp: P) -> AudioIOResult<BaseAudioInfo> {
 ///
 /// let audio: AudioSamples<'static, f32> = audio_samples_io::read("input.wav")?;
 /// println!("{} Hz, {} channels", audio.sample_rate(), audio.num_channels());
-/// # Ok::<(), audio_samples_io::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::Error>(())
 /// ```
 ///
 /// # Errors
 ///
 /// An I/O error, a file that does not parse, an encoding that is not supported, or a
 /// format whose feature is not enabled.
-pub fn read<P, T>(fp: P) -> AudioIOResult<AudioSamples<'static, T>>
+pub fn read<P, T>(fp: P) -> Result<AudioSamples<'static, T>>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -406,9 +407,6 @@ where
     let _ = src;
     registry::dispatch!(format,
         B => B::read::<T>(src?),
-        other => Err(AudioIOError::unsupported_format(format!(
-            "Unsupported file format: {other:?}"
-        ))),
     )
 }
 
@@ -419,19 +417,19 @@ where
 ///
 /// # Errors
 ///
-/// The errors of [`read()`], and resampling errors as [`AudioIOError::AudioSamples`].
+/// The errors of [`read()`], and resampling errors as [`Error::Core`].
 #[cfg(feature = "resampling")]
 pub fn read_and_resample<P, T>(
     fp: P,
     target_sr: NonZeroU32,
     quality: Option<ResamplingQuality>,
-) -> AudioIOResult<AudioSamples<'static, T>>
+) -> Result<AudioSamples<'static, T>>
 where
     P: AsRef<Path>,
     T: StandardSample,
 {
     let signal = read(fp)?;
-    resample::<T>(&signal, target_sr, quality.unwrap_or(ResamplingQuality::Fast)).map_err(AudioIOError::AudioSamples)
+    resample::<T>(&signal, target_sr, quality.unwrap_or(ResamplingQuality::Fast)).map_err(Error::from)
 }
 
 /// Open a WAV file for streaming reads.
@@ -439,37 +437,34 @@ where
 /// Unlike `read()` which loads the entire file, this opens the file for incremental reading,
 /// parsing only the header initially. Returns a concrete [`StreamedWavFile`] for full API access.
 ///
-/// For format-agnostic streaming use [`open_streamed_dyn`], which returns a trait object.
-///
 /// # Example
 ///
 /// ```no_run
 /// use audio_samples_io::open_streamed;
-/// use audio_samples_io::traits::AudioFileMetadata;
+/// use audio_samples_io::AudioReader;
 /// use audio_samples::{AudioSamples, nzu};
-/// use std::num::NonZeroU32;
 ///
 /// let mut streamed = open_streamed("large_file.wav")?;
-/// let channels = NonZeroU32::new(streamed.num_channels() as u32).ok_or_else(|| audio_samples_io::error::AudioIOError::UnsupportedFormat("channels must be non-zero".to_string()))?;
-/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).ok_or_else(|| audio_samples_io::error::AudioIOError::UnsupportedFormat("sample_rate must be non-zero".to_string()))?;
-/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(1024), sample_rate);
+/// let info = streamed.info().clone();
+/// let mut buffer = AudioSamples::<f32>::zeros_multi(info.channels, nzu!(1024), info.sample_rate);
 ///
-/// while streamed.remaining_frames() > 0 {
-///     let frames = streamed.read_frames_into(&mut buffer, nzu!(1024))?;
+/// while streamed.read_into(&mut buffer, nzu!(1024))? > 0 {
 ///     // Process frames...
 /// }
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "wav")]
-pub fn open_streamed<P>(fp: P) -> AudioIOResult<StreamedWavFile<BufReader<File>>>
+pub fn open_streamed<P>(fp: P) -> Result<StreamedWavFile<BufReader<File>>>
 where
     P: AsRef<Path>,
 {
     match registry::open(fp.as_ref()) {
-        (FileType::WAV, src) => wav::backend::open_buffered(src?),
-        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported file format for streaming: {other:?}"
-        ))),
+        (Some(Format::Wav), src) => wav::backend::open_buffered(src?),
+        (Some(other), _) => Err(Error::unsupported(
+            Some(other),
+            format!("{other} is not WAV: open_streamed reads WAV only"),
+        )),
+        (None, _) => Err(registry::not_supported(None)),
     }
 }
 
@@ -489,10 +484,10 @@ where
 /// let cursor = Cursor::new(wav_bytes);
 /// let mut streamed = open_streamed_reader(cursor)?;
 /// # fn load_from_network() -> Vec<u8> { vec![] }
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "wav")]
-pub fn open_streamed_reader<R>(reader: R) -> AudioIOResult<wav::StreamedWavFile<R>>
+pub fn open_streamed_reader<R>(reader: R) -> Result<wav::StreamedWavFile<R>>
 where
     R: ReadSeek,
 {
@@ -504,37 +499,34 @@ where
 /// Parses only the metadata header on construction and decodes frames on demand.
 /// Returns a concrete [`StreamedFlacFile`] for full API access.
 ///
-/// For format-agnostic streaming use [`open_streamed_dyn`], which returns a trait object.
-///
 /// # Example
 ///
 /// ```no_run
 /// use audio_samples_io::open_streamed_flac;
-/// use audio_samples_io::traits::{AudioFileMetadata, AudioStreamRead, AudioStreamReader};
+/// use audio_samples_io::AudioReader;
 /// use audio_samples::{AudioSamples, nzu};
-/// use std::num::NonZeroU32;
 ///
 /// let mut streamed = open_streamed_flac("large_file.flac")?;
-/// let channels = NonZeroU32::new(streamed.num_channels() as u32).ok_or_else(|| audio_samples_io::error::AudioIOError::UnsupportedFormat("channels must be non-zero".to_string()))?;
-/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).ok_or_else(|| audio_samples_io::error::AudioIOError::UnsupportedFormat("sample_rate must be non-zero".to_string()))?;
-/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(1024), sample_rate);
+/// let info = streamed.info().clone();
+/// let mut buffer = AudioSamples::<f32>::zeros_multi(info.channels, nzu!(1024), info.sample_rate);
 ///
-/// while streamed.remaining_frames() > 0 {
-///     let frames = streamed.read_frames_into(&mut buffer, nzu!(1024))?;
+/// while streamed.read_into(&mut buffer, nzu!(1024))? > 0 {
 ///     // Process frames...
 /// }
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "flac")]
-pub fn open_streamed_flac<P>(fp: P) -> AudioIOResult<StreamedFlacFile<BufReader<File>>>
+pub fn open_streamed_flac<P>(fp: P) -> Result<StreamedFlacFile<BufReader<File>>>
 where
     P: AsRef<Path>,
 {
     match registry::open(fp.as_ref()) {
-        (FileType::FLAC, src) => flac::backend::open_buffered(src?),
-        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported file format for FLAC streaming: {other:?}"
-        ))),
+        (Some(Format::Flac), src) => flac::backend::open_buffered(src?),
+        (Some(other), _) => Err(Error::unsupported(
+            Some(other),
+            format!("{other} is not FLAC: open_streamed_flac reads FLAC only"),
+        )),
+        (None, _) => Err(registry::not_supported(None)),
     }
 }
 
@@ -552,10 +544,10 @@ where
 /// let flac_bytes: Vec<u8> = std::fs::read("audio.flac")?;
 /// let cursor = Cursor::new(flac_bytes);
 /// let mut streamed = open_streamed_flac_reader(cursor)?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "flac")]
-pub fn open_streamed_flac_reader<R>(reader: R) -> AudioIOResult<flac::StreamedFlacFile<R>>
+pub fn open_streamed_flac_reader<R>(reader: R) -> Result<flac::StreamedFlacFile<R>>
 where
     R: ReadSeek,
 {
@@ -575,28 +567,30 @@ where
 /// # Example
 ///
 /// ```no_run
-/// use audio_samples_io::open_streamed_opus;
+/// use audio_samples_io::{AudioReader, open_streamed_opus};
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
 /// let mut stream = open_streamed_opus("speech.opus")?;
 /// // The buffer's rate must match the stream's.
 /// let rate = std::num::NonZeroU32::new(stream.sample_rate()).unwrap_or(sample_rate!(48_000));
 /// let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(960), rate);
-/// while stream.read_frames_into(&mut buffer, nzu!(960))? > 0 {
+/// while stream.read_into(&mut buffer, nzu!(960))? > 0 {
 ///     // Process buffer...
 /// }
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "opus")]
-pub fn open_streamed_opus<P>(fp: P) -> AudioIOResult<opus::StreamedOpusFile<BufReader<File>>>
+pub fn open_streamed_opus<P>(fp: P) -> Result<opus::StreamedOpusFile<BufReader<File>>>
 where
     P: AsRef<Path>,
 {
     match registry::open(fp.as_ref()) {
-        (FileType::Opus, src) => opus::backend::open_buffered(src?),
-        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported file format for Opus streaming: {other:?}"
-        ))),
+        (Some(Format::Ogg), src) => opus::backend::open_buffered(src?),
+        (Some(other), _) => Err(Error::unsupported(
+            Some(other),
+            format!("{other} is not Ogg Opus: open_streamed_opus reads Ogg Opus only"),
+        )),
+        (None, _) => Err(registry::not_supported(None)),
     }
 }
 
@@ -615,24 +609,26 @@ where
 /// let options = OpusReadOptions { sample_rate: Some(48_000) };
 /// let stream = open_streamed_opus_with_options("speech.opus", options)?;
 /// assert_eq!(stream.sample_rate(), 48_000);
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "opus")]
 pub fn open_streamed_opus_with_options<P>(
     fp: P,
     options: opus::OpusReadOptions,
-) -> AudioIOResult<opus::StreamedOpusFile<BufReader<File>>>
+) -> Result<opus::StreamedOpusFile<BufReader<File>>>
 where
     P: AsRef<Path>,
 {
     match registry::open(fp.as_ref()) {
-        (FileType::Opus, src) => {
+        (Some(Format::Ogg), src) => {
             let src = src?;
             opus::StreamedOpusFile::with_options(BufReader::new(src.file), src.path.to_path_buf(), options)
         },
-        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported file format for Opus streaming: {other:?}"
-        ))),
+        (Some(other), _) => Err(Error::unsupported(
+            Some(other),
+            format!("{other} is not Ogg Opus: open_streamed_opus reads Ogg Opus only"),
+        )),
+        (None, _) => Err(registry::not_supported(None)),
     }
 }
 
@@ -643,7 +639,7 @@ where
 ///
 /// Returns an error if the headers are not valid Ogg Opus or reading fails.
 #[cfg(feature = "opus")]
-pub fn open_streamed_opus_reader<R>(reader: R) -> AudioIOResult<opus::StreamedOpusFile<R>>
+pub fn open_streamed_opus_reader<R>(reader: R) -> Result<opus::StreamedOpusFile<R>>
 where
     R: ReadSeek,
 {
@@ -660,7 +656,7 @@ where
 pub fn open_streamed_opus_reader_with_options<R>(
     reader: R,
     options: opus::OpusReadOptions,
-) -> AudioIOResult<opus::StreamedOpusFile<R>>
+) -> Result<opus::StreamedOpusFile<R>>
 where
     R: ReadSeek,
 {
@@ -670,9 +666,8 @@ where
 /// Open a WAV, FLAC, AIFF or Ogg Opus file for streaming reads. The format is found from the
 /// file's first bytes, falling back to the extension.
 ///
-/// Returns a [`StreamedAudioReader`], which implements [`AudioStreamReader`] for position and
-/// seeking and [`AudioStreamRead`](traits::AudioStreamRead) for decoding samples, so the same code
-/// reads every format.
+/// Returns a [`StreamedAudioReader`], which implements [`AudioReader`] for the position, seeking
+/// and decoding samples, so the same code reads every format.
 #[cfg_attr(feature = "wav", doc = r#" WAV files are opened as by [`open_streamed`]."#)]
 ///
 /// # Errors
@@ -684,21 +679,19 @@ where
 ///
 /// ```no_run
 /// use audio_samples_io::open_streamed_any;
-/// use audio_samples_io::traits::{AudioStreamRead, AudioStreamReader};
+/// use audio_samples_io::AudioReader;
 /// use audio_samples::{AudioSamples, nzu};
-/// use std::num::NonZeroU32;
 ///
 /// let mut stream = open_streamed_any("audio.aiff")?;
-/// let channels = NonZeroU32::new(u32::from(AudioStreamReader::num_channels(&stream))).ok_or("no channels")?;
-/// let sample_rate = NonZeroU32::new(AudioStreamReader::sample_rate(&stream)).ok_or("no sample rate")?;
-/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(1024), sample_rate);
-/// while stream.read_frames_into(&mut buffer, nzu!(1024))? > 0 {
+/// let info = stream.info().clone();
+/// let mut buffer = AudioSamples::<f32>::zeros_multi(info.channels, nzu!(1024), info.sample_rate);
+/// while stream.read_into(&mut buffer, nzu!(1024))? > 0 {
 ///     // Process buffer...
 /// }
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # Ok::<(), audio_samples_io::Error>(())
 /// ```
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
-pub fn open_streamed_any<P>(fp: P) -> AudioIOResult<StreamedAudioReader<BufReader<File>>>
+pub fn open_streamed_any<P>(fp: P) -> Result<StreamedAudioReader<BufReader<File>>>
 where
     P: AsRef<Path>,
 {
@@ -707,63 +700,7 @@ where
     let _ = src;
     registry::dispatch!(format,
         B => B::open_stream(src?),
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported file format for streaming: {other:?}"
-        ))),
     )
-}
-
-/// Open an audio file for streaming reads, returning a trait object.
-///
-/// This function returns a `Box<dyn AudioStreamReader>`, which gives the position, the format
-/// and seeking for any supported format. A trait object cannot decode samples, because
-/// `read_frames_into` is generic over the sample type. To read samples from any format, use
-#[cfg_attr(
-    any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"),
-    doc = r#" [`open_streamed_any`], which opens the same files as a [`StreamedAudioReader`]."#
-)]
-#[cfg_attr(
-    not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
-    doc = r#" `open_streamed_any` (requires a format feature)."#
-)]
-///
-/// # Example
-///
-/// ```no_run
-/// use audio_samples_io::open_streamed_dyn;
-/// use audio_samples_io::traits::AudioStreamReader;
-///
-/// fn process_any_stream(mut stream: Box<dyn AudioStreamReader>) -> Result<(), Box<dyn std::error::Error>> {
-///     println!("channels={} sample_rate={} total_frames={}",
-///         stream.num_channels(), stream.sample_rate(), stream.total_frames());
-///     stream.seek_to_frame(1000)?;
-///     Ok(())
-/// }
-///
-/// let stream = open_streamed_dyn("audio.wav")?;
-/// process_any_stream(stream);
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
-/// ```
-pub fn open_streamed_dyn<P>(fp: P) -> AudioIOResult<Box<dyn AudioStreamReader>>
-where
-    P: AsRef<Path>,
-{
-    #[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
-    {
-        Ok(Box::new(open_streamed_any(fp)?))
-    }
-
-    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
-    match FileType::detect(fp.as_ref()) {
-        FileType::WAV | FileType::FLAC | FileType::AIFF | FileType::Opus => {
-            Err(crate::error::AudioIOError::missing_feature(
-                "the 'wav', 'flac', 'aiff' or 'opus' feature must be enabled for streaming",
-            ))
-        },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported file format for streaming: {other:?}"
-        ))),
-    }
 }
 
 /// Create a streaming writer to a file path, choosing WAV, FLAC, AIFF or Ogg Opus (`.opus`) from
@@ -795,23 +732,23 @@ where
 ///
 /// ```no_run
 /// use audio_samples_io::create_streamed;
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
 /// let mut writer = create_streamed::<_, f32>("output.wav", 2, 44100)?;
 ///
 /// let sr = sample_rate!(44100);
 /// let chunk = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(1024), sr);
-/// writer.write_frames(&chunk)?;
-/// writer.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.write(&chunk)?;
+/// writer.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub fn create_streamed<P, T>(
     fp: P,
     channels: u16,
     sample_rate: u32,
-) -> AudioIOResult<StreamedAudioWriter<BufWriter<File>>>
+) -> Result<StreamedAudioWriter<BufWriter<File>>>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -833,7 +770,7 @@ where
 ///
 /// ```no_run
 /// use audio_samples_io::{create_streamed_with_options, WriteOptions};
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
 /// // 1 MiB buffer for large streaming chunks.
@@ -842,9 +779,9 @@ where
 ///
 /// let sr = sample_rate!(44100);
 /// let chunk = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(8192), sr);
-/// writer.write_frames(&chunk)?;
-/// writer.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.write(&chunk)?;
+/// writer.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub fn create_streamed_with_options<P, T>(
@@ -852,7 +789,7 @@ pub fn create_streamed_with_options<P, T>(
     channels: u16,
     sample_rate: u32,
     opts: WriteOptions,
-) -> AudioIOResult<StreamedAudioWriter<BufWriter<File>>>
+) -> Result<StreamedAudioWriter<BufWriter<File>>>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -873,15 +810,15 @@ where
 ///
 /// ```no_run
 /// use audio_samples_io::{create_streamed_with, types::FileType};
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples::{AudioSamples, nzu, sample_rate};
 /// use std::io::Cursor;
 ///
 /// let mut buf = Vec::new();
 /// let mut writer = create_streamed_with::<_, i16>(Cursor::new(&mut buf), 1, 44100, FileType::FLAC)?;
-/// writer.write_frames(&AudioSamples::<i16>::zeros_mono(nzu!(1024), sample_rate!(44100)))?;
-/// writer.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.write(&AudioSamples::<i16>::zeros_mono(nzu!(1024), sample_rate!(44100)))?;
+/// writer.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub fn create_streamed_with<W, T>(
@@ -889,16 +826,13 @@ pub fn create_streamed_with<W, T>(
     channels: u16,
     sample_rate: u32,
     format: FileType,
-) -> AudioIOResult<StreamedAudioWriter<W>>
+) -> Result<StreamedAudioWriter<W>>
 where
     W: WriteSeek,
     T: StandardSample + 'static,
 {
-    registry::dispatch!(format,
+    registry::dispatch!(format.to_format(),
         B => B::create_stream::<T, W>(writer, channels, sample_rate),
-        other => Err(AudioIOError::unsupported_format(format!(
-            "Unsupported output format for streaming write: {other:?}"
-        ))),
     )
 }
 
@@ -907,7 +841,7 @@ where
 /// FLAC is a block-based codec, so this writer buffers each block and encodes it
 /// incrementally as frames are written, using the same encoder as the bulk [`write`](fn@crate::write)
 /// path. The STREAMINFO header's total sample count is back-patched on
-/// [`finalize`](crate::traits::AudioStreamWriter::finalize), which is why a seekable
+/// [`finish`](crate::AudioWriter::finish), which is why a seekable
 /// destination is required. The output bit depth is derived from `T` (16-bit for `i16`,
 /// 24-bit otherwise), matching [`write`](fn@crate::write).
 ///
@@ -918,22 +852,22 @@ where
 ///
 /// ```no_run
 /// use audio_samples_io::create_streamed_flac;
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
 /// let mut writer = create_streamed_flac::<_, i16>("output.flac", 2, 44100)?;
 ///
 /// let chunk = AudioSamples::<i16>::zeros_multi(channels!(2), nzu!(4096), sample_rate!(44100));
-/// writer.write_frames(&chunk)?;
-/// writer.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.write(&chunk)?;
+/// writer.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "flac")]
 pub fn create_streamed_flac<P, T>(
     fp: P,
     channels: u16,
     sample_rate: u32,
-) -> AudioIOResult<StreamedFlacWriter<BufWriter<File>>>
+) -> Result<StreamedFlacWriter<BufWriter<File>>>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -945,7 +879,7 @@ where
             let writer = BufWriter::with_capacity(STREAMED_WRITE_BUFFER_BYTES, file);
             flac_writer_for_type::<T, _>(writer, channels, sample_rate)
         },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+        other => Err(crate::error::Error::unsupported_format(format!(
             "Unsupported output format for streaming FLAC write: {other:?}"
         ))),
     }
@@ -958,7 +892,7 @@ pub fn create_streamed_flac_writer<W, T>(
     writer: W,
     channels: u16,
     sample_rate: u32,
-) -> AudioIOResult<StreamedFlacWriter<W>>
+) -> Result<StreamedFlacWriter<W>>
 where
     W: WriteSeek,
     T: StandardSample + 'static,
@@ -970,7 +904,7 @@ where
 ///
 /// The output sample type is `T`: integers are written as AIFF and floats as AIFF-C, as
 /// [`write`](fn@crate::write) does. The header's sizes and frame count are filled in by
-/// [`finalize`](crate::traits::AudioStreamWriter::finalize).
+/// [`finish`](crate::AudioWriter::finish).
 ///
 /// [`create_streamed`] returns the format-agnostic [`StreamedAudioWriter`]; this function returns
 /// the concrete AIFF writer.
@@ -984,21 +918,21 @@ where
 ///
 /// ```no_run
 /// use audio_samples_io::create_streamed_aiff;
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
 /// let mut writer = create_streamed_aiff::<_, i16>("output.aiff", 2, 44100)?;
 /// let chunk = AudioSamples::<i16>::zeros_multi(channels!(2), nzu!(4096), sample_rate!(44100));
-/// writer.write_frames(&chunk)?;
-/// writer.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.write(&chunk)?;
+/// writer.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "aiff")]
 pub fn create_streamed_aiff<P, T>(
     fp: P,
     channels: u16,
     sample_rate: u32,
-) -> AudioIOResult<aiff::StreamedAiffWriter<BufWriter<File>>>
+) -> Result<aiff::StreamedAiffWriter<BufWriter<File>>>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -1010,7 +944,7 @@ where
             let writer = BufWriter::with_capacity(STREAMED_WRITE_BUFFER_BYTES, file);
             create_streamed_aiff_writer::<_, T>(writer, channels, sample_rate)
         },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+        other => Err(crate::error::Error::unsupported_format(format!(
             "Unsupported output format for streaming AIFF write: {other:?}"
         ))),
     }
@@ -1023,7 +957,7 @@ pub fn create_streamed_aiff_writer<W, T>(
     writer: W,
     channels: u16,
     sample_rate: u32,
-) -> AudioIOResult<aiff::StreamedAiffWriter<W>>
+) -> Result<aiff::StreamedAiffWriter<W>>
 where
     W: WriteSeek,
     T: StandardSample + 'static,
@@ -1045,21 +979,21 @@ where
 ///
 /// ```no_run
 /// use audio_samples_io::create_streamed_opus;
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 ///
 /// let mut writer = create_streamed_opus("out.opus", 2, 48_000)?;
 /// let chunk = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(4800), sample_rate!(48_000));
-/// writer.write_frames(&chunk)?;
-/// writer.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.write(&chunk)?;
+/// writer.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "opus")]
 pub fn create_streamed_opus<P>(
     fp: P,
     channels: u16,
     sample_rate: u32,
-) -> AudioIOResult<opus::StreamedOpusWriter<BufWriter<File>>>
+) -> Result<opus::StreamedOpusWriter<BufWriter<File>>>
 where
     P: AsRef<Path>,
 {
@@ -1079,7 +1013,7 @@ pub fn create_streamed_opus_writer<W>(
     writer: W,
     channels: u16,
     sample_rate: u32,
-) -> AudioIOResult<opus::StreamedOpusWriter<W>>
+) -> Result<opus::StreamedOpusWriter<W>>
 where
     W: Write,
 {
@@ -1094,7 +1028,7 @@ use crate::flac::backend::writer_for_type as flac_writer_for_type;
 /// The sample type is inferred from the generic parameter `T`. Allows streaming to
 /// in-memory buffers, network streams, or any custom `WriteSeek` implementation.
 #[cfg(feature = "wav")]
-pub fn create_streamed_writer<W, T>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedWavWriter<W>>
+pub fn create_streamed_writer<W, T>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedWavWriter<W>>
 where
     W: WriteSeek,
     T: StandardSample + 'static,
@@ -1107,7 +1041,7 @@ use crate::wav::backend::writer_for_type as wav_writer_for_type;
 
 /// Map a Rust sample type to its [`ValidatedSampleType`].
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
-pub(crate) fn validated_sample_type_of<T>() -> AudioIOResult<ValidatedSampleType>
+pub(crate) fn validated_sample_type_of<T>() -> Result<ValidatedSampleType>
 where
     T: StandardSample + 'static,
 {
@@ -1126,7 +1060,7 @@ where
     } else if id == TypeId::of::<f64>() {
         Ok(ValidatedSampleType::F64)
     } else {
-        Err(AudioIOError::unsupported_format(format!(
+        Err(Error::unsupported_format(format!(
             "No encoding for sample type (TypeId: {id:?})"
         )))
     }
@@ -1137,22 +1071,22 @@ where
 ///
 /// Because a `!Seek` sink cannot backpatch size fields, the header is written with final sizes
 /// up front. Pass `total_frames = Some(n)` when the frame count is known (recommended; produces
-/// a fully standard file and verifies the count on `finalize`), or `None` for an open-ended
+/// a fully standard file and verifies the count on `finish`), or `None` for an open-ended
 /// stream (uses the `0xFFFFFFFF` streaming-size convention).
 ///
 /// # Example
 ///
 /// ```no_run
 /// use audio_samples_io::create_streamed_sink;
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples::{AudioSamples, nzu, sample_rate};
 ///
 /// let stdout = std::io::stdout();
 /// let mut sink = create_streamed_sink::<_, i16>(stdout.lock(), 1, 44100, Some(1024))?;
 /// let audio = AudioSamples::<f32>::zeros_mono(nzu!(1024), sample_rate!(44100));
-/// sink.write_frames(&audio)?;
-/// sink.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// sink.write(&audio)?;
+/// sink.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "wav")]
 pub fn create_streamed_sink<W, T>(
@@ -1160,7 +1094,7 @@ pub fn create_streamed_sink<W, T>(
     channels: u16,
     sample_rate: u32,
     total_frames: Option<usize>,
-) -> AudioIOResult<wav::WavSink<W>>
+) -> Result<wav::WavSink<W>>
 where
     W: Write,
     T: StandardSample + 'static,
@@ -1179,7 +1113,7 @@ where
 /// # Errors
 ///
 /// An I/O error, a file that does not parse, or a format whose feature is not enabled.
-pub fn open<P>(fp: P) -> AudioIOResult<Box<dyn AudioFile>>
+pub fn open<P>(fp: P) -> Result<Box<dyn AudioFile>>
 where
     P: AsRef<Path>,
 {
@@ -1188,9 +1122,6 @@ where
     let _ = src;
     registry::dispatch!(format,
         B => B::open_file(src?),
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported file format: {other:?}"
-        ))),
     )
 }
 
@@ -1209,14 +1140,14 @@ where
 ///
 /// let tone = sine_wave::<f32>(440.0, Duration::from_secs(1), sample_rate!(44100), 0.5)?;
 /// audio_samples_io::write("tone.flac", &tone)?;
-/// # Ok::<(), audio_samples_io::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::Error>(())
 /// ```
 ///
 /// # Errors
 ///
 /// An I/O error, an extension that names no supported format, or a format whose
 /// feature is not enabled.
-pub fn write<P, T>(fp: P, audio: &AudioSamples<T>) -> AudioIOResult<()>
+pub fn write<P, T>(fp: P, audio: &AudioSamples<T>) -> Result<()>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -1237,9 +1168,9 @@ where
 ///
 /// // Batch small writes on a destination where each write is expensive.
 /// write_with_options("long.wav", &audio, WriteOptions { write_buf_capacity: 1024 * 1024 })?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
-pub fn write_with_options<P, T>(fp: P, audio: &AudioSamples<T>, opts: WriteOptions) -> AudioIOResult<()>
+pub fn write_with_options<P, T>(fp: P, audio: &AudioSamples<T>, opts: WriteOptions) -> Result<()>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -1249,15 +1180,12 @@ where
     #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = (audio, opts);
 
-    registry::dispatch!(FileType::from_path(path),
+    registry::dispatch!(Format::from_path(path),
         B => {
             let mut file = fastio::open_for_overwrite(path)?;
             B::write_file(&mut file, audio, opts)?;
             Ok(fastio::finish_overwrite(&mut file)?)
         },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported format: {other:?}"
-        ))),
     )
 }
 
@@ -1273,9 +1201,9 @@ where
 ///
 /// let audio = sine_wave::<f32>(440.0, Duration::from_secs(60), sample_rate!(44100), 0.5)?;
 /// write_as::<i16, _, _>("long.flac", &audio, WriteOptions::default())?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
-pub fn write_as<U, P, T>(fp: P, audio: &AudioSamples<T>, opts: WriteOptions) -> AudioIOResult<()>
+pub fn write_as<U, P, T>(fp: P, audio: &AudioSamples<T>, opts: WriteOptions) -> Result<()>
 where
     P: AsRef<Path>,
     T: StandardSample + ConvertTo<U> + ConvertFrom<U> + Sync + 'static,
@@ -1285,15 +1213,12 @@ where
     #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = (audio, opts);
 
-    registry::dispatch!(FileType::from_path(path),
+    registry::dispatch!(Format::from_path(path),
         B => {
             let mut file = fastio::open_for_overwrite(path)?;
             B::write_file_as::<T, U>(&mut file, audio, opts)?;
             Ok(fastio::finish_overwrite(&mut file)?)
         },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported format: {other:?}"
-        ))),
     )
 }
 
@@ -1307,7 +1232,7 @@ pub fn write_flac_file_as<U, P, T>(
     opts: WriteOptions,
     level: CompressionLevel,
     md5: bool,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     P: AsRef<Path>,
     T: StandardSample + ConvertTo<U> + 'static,
@@ -1335,14 +1260,14 @@ where
 /// let mut meta = WavMetadata::default();
 /// meta.info = Some(InfoMetadata { title: Some("My Track".into()), ..Default::default() });
 /// write_with_metadata("tagged.wav", &audio, &meta)?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[cfg(feature = "wav")]
 pub fn write_with_metadata<P, T>(
     fp: P,
     audio: &AudioSamples<T>,
     metadata: &crate::wav::WavMetadata,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
@@ -1358,7 +1283,7 @@ pub fn write_with_metadata_to<T, W>(
     writer: W,
     audio: &AudioSamples<T>,
     metadata: &crate::wav::WavMetadata,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
@@ -1392,9 +1317,9 @@ where
 /// let cursor = Cursor::new(&mut buffer);
 ///
 /// write_with(cursor, &audio, FileType::WAV)?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
-pub fn write_with<T, W>(writer: W, audio: &AudioSamples<T>, format: FileType) -> AudioIOResult<()>
+pub fn write_with<T, W>(writer: W, audio: &AudioSamples<T>, format: FileType) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
@@ -1410,7 +1335,7 @@ pub fn write_with_writer_options<T, W>(
     audio: &AudioSamples<T>,
     format: FileType,
     opts: WriteOptions,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
@@ -1419,11 +1344,8 @@ where
     #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = (writer, audio, opts);
 
-    registry::dispatch!(format,
+    registry::dispatch!(format.to_format(),
         B => B::write_to(writer, audio, opts),
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
-            "Unsupported format for write_with: {other:?}"
-        ))),
     )
 }
 
@@ -1442,9 +1364,8 @@ mod lib_tests {
         assert!(info_result.is_ok(), "Failed to get info from test WAV file");
 
         let audio_info = info_result.expect("Expected successful info retrieval");
-        assert_eq!(audio_info.file_type, FileType::WAV);
+        assert_eq!(audio_info.format, Format::Wav);
         assert!(audio_info.sample_rate.get() > 0, "Sample rate should be positive");
-        assert!(audio_info.channels > 0, "Channel count should be positive");
         println!("Audio info: {audio_info:#}");
     }
 
@@ -1582,11 +1503,9 @@ mod lib_tests {
         let result = write_with(cursor, &sine_samples, FileType::MP3);
         assert!(result.is_err(), "Should return error for unsupported format");
 
-        let error_msg = format!("{}", result.expect_err("Expected error"));
-        assert!(
-            error_msg.contains("Unsupported format"),
-            "Error should mention unsupported format"
-        );
+        let err = result.expect_err("Expected error");
+        assert!(matches!(err, Error::Unsupported(_)), "{err}");
+        assert_eq!(err.format(), Some(Format::Mp3));
     }
 
     #[test]
@@ -1621,10 +1540,10 @@ mod lib_tests {
 
                     // Verify WAV file properties using info function
                     let wav_info = info(&output_path).expect("Failed to get WAV info for i16");
-                    assert_eq!(wav_info.bits_per_sample, 16, "Bits per sample should be 16 for i16");
+                    assert_eq!(wav_info.bits_per_sample, Some(16), "Bits per sample should be 16 for i16");
                     assert_eq!(
                         wav_info.sample_type,
-                        audio_samples::SampleType::I16,
+                        ValidatedSampleType::I16,
                         "Sample type should be I16"
                     );
                 },
@@ -1642,10 +1561,10 @@ mod lib_tests {
 
                     // Verify WAV file properties using info function
                     let wav_info = info(&output_path).expect("Failed to get WAV info for f32");
-                    assert_eq!(wav_info.bits_per_sample, 32, "Bits per sample should be 32 for f32");
+                    assert_eq!(wav_info.bits_per_sample, Some(32), "Bits per sample should be 32 for f32");
                     assert_eq!(
                         wav_info.sample_type,
-                        audio_samples::SampleType::F32,
+                        ValidatedSampleType::F32,
                         "Sample type should be F32"
                     );
                 },
@@ -1674,10 +1593,8 @@ mod lib_tests {
         let result = write(std::env::temp_dir().join("test.mp3"), &sine_samples);
         assert!(result.is_err(), "Should fail for unsupported format");
 
-        let error_msg = format!("{}", result.expect_err("Expected error"));
-        assert!(
-            error_msg.contains("Unsupported"),
-            "Error should mention unsupported format"
-        );
+        let err = result.expect_err("Expected error");
+        assert!(matches!(err, Error::Unsupported(_)), "{err}");
+        assert!(err.to_string().contains("MP3"), "{err}");
     }
 }

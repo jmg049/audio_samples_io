@@ -20,8 +20,9 @@
 //!
 //! [`OpusReadOptions::sample_rate`] picks the decode rate instead: 48 kHz, or any of the other
 //! four rates, whatever the header says. [`OpusFile::open_with_read_options`],
-//! [`StreamedOpusFile::with_options`] and
-//! [`open_streamed_opus_with_options`](crate::open_streamed_opus_with_options) take it.
+//! [`StreamedOpusFile::with_options`] take it, and
+//! [`ReadOptions::opus_rate`](crate::ReadOptions::opus_rate) gives it to the functions at the
+//! crate root.
 //!
 //! [`info`](crate::info), the length of a file and every read use the decode rate: lengths
 //! count frames at that rate, and the streamed reader's positions and seeks do too. The rate in
@@ -31,7 +32,7 @@
 //!
 //! Opus decodes to `f32`. A read as another type converts each sample with the scaling rules of
 //! [`audio_samples::conversions`], as reads of the other formats do, so
-//! [`sample_type`](crate::traits::AudioFileMetadata::sample_type) reports `f32`. Writing converts
+//! [`AudioInfo::sample_type`](crate::AudioInfo::sample_type) reports `f32`. Writing converts
 //! any sample type to `f32` before encoding.
 //!
 //! # Channels
@@ -53,7 +54,7 @@ pub use opus_file::{OpusFile, OpusFileInfo};
 pub use streaming::StreamedOpusFile;
 pub use streaming_writer::StreamedOpusWriter;
 
-use crate::error::{AudioIOError, AudioIOResult};
+use crate::error::{Error, Result};
 
 /// The sample rate Opus defines: files whose header records a rate outside
 /// [`OPUS_INPUT_RATES`] decode at it.
@@ -78,7 +79,7 @@ const BLOCK_FRAMES: usize = 4_800;
 ///
 /// Returns an error if `audio` is not at 8, 12, 16, 24 or 48 kHz (resample it first), if it
 /// has more than two channels, or if writing fails.
-pub fn write_opus<T, W>(writer: W, audio: &AudioSamples<'_, T>, bitrate: u32) -> AudioIOResult<()>
+pub fn write_opus<T, W>(writer: W, audio: &AudioSamples<'_, T>, bitrate: u32) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
@@ -116,8 +117,7 @@ where
 }
 
 /// How to read an Ogg Opus file: the options of [`OpusFile::open_with_read_options`],
-/// [`OpusFile::from_bytes_with_options`], [`StreamedOpusFile::with_options`] and
-/// [`open_streamed_opus_with_options`](crate::open_streamed_opus_with_options).
+/// [`OpusFile::from_bytes_with_options`] and [`StreamedOpusFile::with_options`].
 ///
 /// # Example
 ///
@@ -130,7 +130,7 @@ where
 /// let file = OpusFile::open_with_read_options("speech.opus", options)?;
 /// let audio: AudioSamples<'_, f32> = file.read()?;
 /// assert_eq!(audio.sample_rate().get(), 48_000);
-/// # Ok::<(), audio_samples_io::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpusReadOptions {
@@ -145,7 +145,7 @@ pub struct OpusReadOptions {
 ///
 /// Returns an error if `options` names a rate Opus cannot decode to, or the headers are not
 /// valid Ogg Opus.
-pub(crate) fn open_decoder<R>(reader: R, options: OpusReadOptions) -> AudioIOResult<OggOpusStreamDecoder<R>>
+pub(crate) fn open_decoder<R>(reader: R, options: OpusReadOptions) -> Result<OggOpusStreamDecoder<R>>
 where
     R: std::io::Read,
 {
@@ -154,7 +154,7 @@ where
         Some(rate) if OPUS_INPUT_RATES.contains(&rate) => {
             OggOpusStreamDecoder::try_with_rate(reader, rate).map_err(opus_error)
         },
-        Some(rate) => Err(AudioIOError::unsupported_format(format!(
+        Some(rate) => Err(Error::unsupported_format(format!(
             "Opus decodes to 8000, 12000, 16000, 24000 or 48000 Hz, not {rate} Hz"
         ))),
     }
@@ -171,47 +171,52 @@ fn encode_options(bitrate: u32, input_sample_rate: u32) -> OggOpusEncodeOptions 
 
 /// Returns `sample_rate` if the encoder takes it, and otherwise an error naming the rates it
 /// takes.
-pub(crate) fn check_rate(sample_rate: u32) -> AudioIOResult<u32> {
+pub(crate) fn check_rate(sample_rate: u32) -> Result<u32> {
     if OPUS_INPUT_RATES.contains(&sample_rate) {
         return Ok(sample_rate);
     }
-    Err(AudioIOError::unsupported_format(format!(
+    Err(Error::unsupported_format(format!(
         "Opus writing takes audio at 8000, 12000, 16000, 24000 or 48000 Hz and this audio is {sample_rate} Hz; \
          resample it to one of those rates first"
     )))
 }
 
 /// Refuses channel counts the encoder does not support.
-fn check_channels(channels: u32) -> AudioIOResult<u16> {
+fn check_channels(channels: u32) -> Result<u16> {
     match channels {
         1 | 2 => Ok(channels as u16),
-        _ => Err(AudioIOError::unsupported_format(format!(
+        _ => Err(Error::unsupported_format(format!(
             "Opus writing supports 1 or 2 channels; this audio has {channels}"
         ))),
     }
 }
 
 /// Converts a `ruopus` streaming error into this crate's error type.
-pub(crate) fn opus_error(error: OggStreamError) -> AudioIOError {
+pub(crate) fn opus_error(error: OggStreamError) -> Error {
     match error {
-        OggStreamError::Io(e) => AudioIOError::Io(e),
-        e @ OggStreamError::SeekOutOfRange { .. } => AudioIOError::SeekError(e.to_string()),
+        OggStreamError::Io(e) => Error::Io(e),
+        e @ OggStreamError::SeekOutOfRange { .. } => Error::seek_error(e.to_string()),
         e @ (OggStreamError::InvalidInput(_) | OggStreamError::Encode(_)) => {
-            AudioIOError::unsupported_format(format!("Opus: {e}"))
+            Error::unsupported(Some(crate::Format::Ogg), format!("Opus: {e}"))
         },
-        e => AudioIOError::corrupted_data_simple("Invalid Ogg Opus stream", e.to_string()),
+        e => Error::Malformed(Box::new(crate::error::Malformed {
+            format: Some(crate::Format::Ogg),
+            offset: None,
+            what: format!("invalid Ogg Opus stream: {e}").into(),
+            source: Some(Box::new(e)),
+        })),
     }
 }
 
 /// The stream's length in frames, from its last granule position. A stream with no audio page
 /// has none.
-pub(crate) fn stream_frames<R>(decoder: &mut OggOpusStreamDecoder<R>) -> AudioIOResult<usize>
+pub(crate) fn stream_frames<R>(decoder: &mut OggOpusStreamDecoder<R>) -> Result<usize>
 where
     R: std::io::Read + std::io::Seek,
 {
     let frames = decoder.duration().map_err(opus_error)?.unwrap_or(0);
     usize::try_from(frames)
-        .map_err(|_| AudioIOError::corrupted_data_simple("Opus stream too long", format!("{frames} frames")))
+        .map_err(|_| Error::corrupted_data_simple("Opus stream too long", format!("{frames} frames")))
 }
 
 /// Header information shared by [`OpusFile`] and [`StreamedOpusFile`].
@@ -241,7 +246,7 @@ pub(crate) fn decode_planar<R, T>(
     channels: usize,
     frames: usize,
     scratch: &mut Vec<f32>,
-) -> AudioIOResult<Vec<T>>
+) -> Result<Vec<T>>
 where
     R: std::io::Read,
     T: StandardSample,
@@ -261,7 +266,7 @@ pub(crate) fn decode_planar_into<R, T>(
     channels: usize,
     scratch: &mut Vec<f32>,
     planar: &mut [T],
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     R: std::io::Read,
     T: StandardSample,
@@ -277,7 +282,7 @@ where
             // Held to what was asked, so the copy below stays inside `planar`.
             .min(want);
         if got == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Opus stream ends early",
                 format!("decoded {done} of the {frames} frames its granule positions give"),
             ));
@@ -297,18 +302,54 @@ pub(crate) fn planar_to_audio<'a, T>(
     planar: Vec<T>,
     channels: usize,
     sample_rate: u32,
-) -> AudioIOResult<AudioSamples<'a, T>>
+) -> Result<AudioSamples<'a, T>>
 where
     T: StandardSample,
 {
     let rate = std::num::NonZeroU32::new(sample_rate)
-        .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "the decode rate is 0"))?;
+        .ok_or_else(|| Error::corrupted_data_simple("Invalid sample rate", "the decode rate is 0"))?;
     if channels == 1 {
         Ok(AudioSamples::new_mono(ndarray::Array1::from_vec(planar), rate)?)
     } else {
         let frames = planar.len() / channels;
         let data = ndarray::Array2::from_shape_vec((channels, frames), planar)
-            .map_err(|e| AudioIOError::corrupted_data_simple("Array shape error", e.to_string()))?;
+            .map_err(|e| Error::corrupted_data_simple("Array shape error", e.to_string()))?;
         Ok(AudioSamples::new_multi_channel(data, rate)?)
     }
+}
+
+/// The [`AudioInfo`](crate::AudioInfo) of an Ogg Opus stream read at `sample_rate`, `frames`
+/// frames long where known.
+pub(crate) fn audio_info(head: &OpusHead, sample_rate: u32, frames: Option<u64>) -> Result<crate::AudioInfo> {
+    use crate::{AudioInfo, ChannelLayout, Codec, Format, FormatDetails, OpusDetails, ValidatedSampleType};
+    let channels = std::num::NonZeroU32::new(u32::from(head.channel_count))
+        .ok_or_else(|| Error::malformed(Some(Format::Ogg), "OpusHead gives no channels"))?;
+    let sample_rate = std::num::NonZeroU32::new(sample_rate)
+        .ok_or_else(|| Error::malformed(Some(Format::Ogg), "a decode rate of 0"))?;
+    let mapping_family = match &head.channel_mapping {
+        ruopus::ogg::ChannelMapping::Family0 => 0,
+        ruopus::ogg::ChannelMapping::Table { family, .. } => *family,
+    };
+    Ok(AudioInfo {
+        format: Format::Ogg,
+        codec: Codec::Opus,
+        sample_rate,
+        channels,
+        // Mapping family 1 orders more than two channels as Vorbis does, which is not mapped yet.
+        channel_layout: if channels.get() <= 2 {
+            ChannelLayout::default_for(channels.get())
+        } else {
+            None
+        },
+        frames,
+        sample_type: ValidatedSampleType::F32,
+        bits_per_sample: None,
+        bitrate: None,
+        details: FormatDetails::Opus(OpusDetails {
+            pre_skip: head.pre_skip,
+            input_sample_rate: head.input_sample_rate,
+            output_gain: head.output_gain_q8,
+            mapping_family,
+        }),
+    })
 }

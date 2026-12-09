@@ -12,11 +12,9 @@ use std::path::PathBuf;
 
 use audio_samples::{AudioSamples, I24, nzu, sample_rate};
 use audio_samples_io::{
-    create_streamed,
+    AudioWriter, create_streamed,
     flac::{CompressionLevel, write_flac},
-    read,
-    traits::{AudioStreamWrite, AudioStreamWriter},
-    write,
+    read, write,
 };
 use ndarray::{Array1, Array2};
 
@@ -64,9 +62,8 @@ fn streaming_over_a_longer_file_leaves_exactly_the_new_file() {
     write(&path, &long).unwrap();
     let chunk = AudioSamples::<i16>::zeros_mono(nzu!(1000), sample_rate!(44100));
     let mut writer = create_streamed::<_, i16>(&path, 1, 44100).unwrap();
-    writer.write_frames(&chunk).unwrap();
-    writer.finalize().unwrap();
-    drop(writer);
+    writer.write(&chunk).unwrap();
+    writer.finish().unwrap();
     let back = read::<_, i16>(&path).unwrap();
     assert_eq!(back.samples_per_channel().get(), 1000);
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 44 + 2_000);

@@ -8,7 +8,6 @@ use std::{
     io::SeekFrom,
     num::{NonZeroU32, NonZeroUsize},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use audio_samples::{AudioSamples, CastFrom, CastInto, ConvertFrom, ConvertTo, I24, nzu, traits::StandardSample};
@@ -16,19 +15,17 @@ use non_empty_slice::NonEmptyVec;
 
 use crate::{
     ReadSeek,
-    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
+    error::{Error, Result, ErrorPosition, bytes_at},
     fastio::{extend_header, read_full, read_whole_frames},
-    traits::{AudioFileMetadata, AudioInfoMarker, AudioStreamRead, AudioStreamReader},
-    types::{BaseAudioInfo, FileType, ValidatedSampleType},
+    types::ValidatedSampleType,
     wav::{
-        Companding, FormatCode,
+        Companding,
         adpcm::AdpcmDecoder,
         chunks::{
             BW64_CHUNK, ChunkDesc, ChunkID, DATA_CHUNK, DS64_CHUNK, FMT_CHUNK, RF64_CHUNK, RIFF_CHUNK, WAVE_CHUNK,
         },
         ds64::Ds64,
         fmt::FmtChunk,
-        wav_file::WavFileInfo,
     },
 };
 
@@ -48,7 +45,6 @@ use crate::{
 ///
 /// ```no_run
 /// use audio_samples_io::wav::StreamedWavFile;
-/// use audio_samples_io::traits::AudioFileMetadata;
 /// use audio_samples::{AudioSamples, nzu};
 /// use std::fs::File;
 /// use std::io::BufReader;
@@ -58,25 +54,23 @@ use crate::{
 /// let mut streamed = StreamedWavFile::new(file)?;
 ///
 /// // Read 1024 frames at a time
-/// let channels = NonZeroU32::new(streamed.num_channels() as u32).ok_or_else(|| audio_samples_io::error::AudioIOError::UnsupportedFormat("channels must be non-zero".to_string()))?;
-/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).ok_or_else(|| audio_samples_io::error::AudioIOError::UnsupportedFormat("sample_rate must be non-zero".to_string()))?;
+/// let channels = NonZeroU32::new(streamed.num_channels() as u32).ok_or_else(|| audio_samples_io::error::Error::unsupported_format("channels must be non-zero".to_string()))?;
+/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).ok_or_else(|| audio_samples_io::error::Error::unsupported_format("sample_rate must be non-zero".to_string()))?;
 /// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(1024), sample_rate);
 /// while streamed.remaining_frames() > 0 {
 ///     let frames_read = streamed.read_frames_into(&mut buffer, nzu!(1024))?;
 ///     // Process buffer...
 /// }
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[derive(Debug)]
 pub struct StreamedWavFile<R> {
+    /// What `AudioReader::info` reports.
+    info: crate::AudioInfo,
     /// The underlying reader
     reader: R,
     /// File path (if opened from path, otherwise synthetic)
     file_path: PathBuf,
-    /// Discovered chunks (for metadata)
-    chunks: Vec<ChunkDesc>,
-    /// Cached format code
-    format_code: FormatCode,
     /// Sample rate in Hz
     pub sample_rate: NonZeroU32,
     /// Number of channels
@@ -153,8 +147,8 @@ const ADPCM_FILL_FRAMES: usize = 8192;
 /// [`StreamedWavFile::new_forward_only`] (`Read` only) — everything that
 /// doesn't depend on whether the reader can seek.
 struct WavHeaderParse {
-    chunks: Vec<ChunkDesc>,
-    format_code: FormatCode,
+    /// The header as reported by `AudioReader::info`, length unknown until the caller sets it.
+    info: crate::AudioInfo,
     sample_rate: NonZeroU32,
     channels: u16,
     bits_per_sample: u16,
@@ -180,12 +174,12 @@ struct WavHeaderParse {
 /// Parse the RIFF/WAVE header and locate (but do not read) the `data` chunk.
 /// Shared by both the `Read + Seek` and `Read`-only construction paths.
 #[deny(clippy::indexing_slicing)]
-fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeaderParse> {
+fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> Result<WavHeaderParse> {
     // Read enough bytes for RIFF header + reasonable chunk scanning
     // We'll read in chunks to handle headers of various sizes
     let mut header_buf = Vec::new();
     if !extend_header(reader, &mut header_buf, 12)? {
-        return Err(AudioIOError::corrupted_data(
+        return Err(Error::corrupted_data(
             "File too small to be a valid WAV file",
             format!("Read {} bytes", header_buf.len()),
             ErrorPosition::new(0).with_description("start of file"),
@@ -194,7 +188,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
 
     // Parse RIFF header
     let riff_bytes: [u8; 4] = header_buf.get(0..4).and_then(|s| s.try_into().ok()).ok_or_else(|| {
-        AudioIOError::corrupted_data(
+        Error::corrupted_data(
             "Cannot read RIFF header",
             format!("Read {} bytes", header_buf.len()),
             ErrorPosition::new(0).with_description("RIFF header at file start"),
@@ -204,7 +198,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     let is_rf64 = riff == RF64_CHUNK || riff == BW64_CHUNK;
 
     if riff != RIFF_CHUNK && !is_rf64 {
-        return Err(AudioIOError::corrupted_data(
+        return Err(Error::corrupted_data(
             "Data does not start with RIFF header",
             format!("Found: {riff:?}"),
             ErrorPosition::new(0).with_description("RIFF/RF64/BW64 header at file start"),
@@ -212,7 +206,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     }
 
     let riff_size_bytes: [u8; 4] = header_buf.get(4..8).and_then(|s| s.try_into().ok()).ok_or_else(|| {
-        AudioIOError::corrupted_data(
+        Error::corrupted_data(
             "Cannot read RIFF chunk size",
             format!("Read {} bytes", header_buf.len()),
             ErrorPosition::new(4).with_description("RIFF chunk size"),
@@ -221,7 +215,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     let riff_size = u32::from_le_bytes(riff_size_bytes);
 
     let wave_bytes: [u8; 4] = header_buf.get(8..12).and_then(|s| s.try_into().ok()).ok_or_else(|| {
-        AudioIOError::corrupted_data(
+        Error::corrupted_data(
             "Cannot read WAVE identifier",
             format!("Read {} bytes", header_buf.len()),
             ErrorPosition::new(8).with_description("WAVE identifier"),
@@ -230,7 +224,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     let wave = ChunkID::new(&wave_bytes);
 
     if wave != WAVE_CHUNK {
-        return Err(AudioIOError::corrupted_data(
+        return Err(Error::corrupted_data(
             "Data does not contain WAVE identifier",
             format!("Found: {wave:?}"),
             ErrorPosition::new(8).with_description("WAVE identifier"),
@@ -295,7 +289,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
             let body_end = body_start.saturating_add(size);
 
             if !extend_header(reader, &mut header_buf, body_end)? {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "Unexpected EOF reading ds64 chunk",
                     format!("Need {} bytes, have {}", body_end, header_buf.len()),
                     ErrorPosition::new(body_start),
@@ -314,7 +308,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
 
             // Ensure we have the fmt data in buffer
             if !extend_header(reader, &mut header_buf, fmt_end)? {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "Unexpected EOF reading fmt chunk",
                     format!("Need {} bytes, have {}", fmt_end, header_buf.len()),
                     ErrorPosition::new(fmt_start),
@@ -341,7 +335,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
 
     // Validate we found required chunks
     let fmt_bytes = fmt_chunk_data.ok_or_else(|| {
-        AudioIOError::corrupted_data(
+        Error::corrupted_data(
             "FMT chunk not found in WAV file",
             format!("Found chunks: {:?}", chunks.iter().map(|c| c.id).collect::<Vec<_>>()),
             ErrorPosition::new(12),
@@ -349,7 +343,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     })?;
 
     let data_desc = data_chunk_desc.ok_or_else(|| {
-        AudioIOError::corrupted_data(
+        Error::corrupted_data(
             "DATA chunk not found in WAV file",
             format!("Found chunks: {:?}", chunks.iter().map(|c| c.id).collect::<Vec<_>>()),
             ErrorPosition::new(12),
@@ -357,7 +351,7 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     })?;
 
     // Parse fmt chunk
-    let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_bytes).map_err(AudioIOError::WavError)?;
+    let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_bytes).map_err(Error::from)?;
     let adpcm = if fmt_chunk.subformat_code().unwrap_or(fmt_chunk.format_code()).is_adpcm() {
         Some(AdpcmDecoder::new(&fmt_chunk)?)
     } else {
@@ -366,9 +360,9 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
     let sample_type = fmt_chunk.actual_sample_type()?;
     let companding = fmt_chunk.companding();
 
-    let (format_code, channels, sample_rate, byte_rate, block_align, bits_per_sample) = fmt_chunk.fmt_chunk();
+    let (_, channels, sample_rate, byte_rate, block_align, bits_per_sample) = fmt_chunk.fmt_chunk();
     let sample_rate = NonZeroU32::new(sample_rate).ok_or_else(|| {
-        AudioIOError::corrupted_data_simple("Invalid sample rate in FMT chunk", "Sample rate cannot be zero")
+        Error::corrupted_data_simple("Invalid sample rate in FMT chunk", "Sample rate cannot be zero")
     })?;
     let bytes_per_sample = bits_per_sample / 8;
 
@@ -380,9 +374,9 @@ fn parse_wav_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<WavHeader
         .map(<[u8]>::to_vec)
         .unwrap_or_default();
 
+    let info = fmt_chunk.audio_info(sample_type, None, is_rf64)?;
     Ok(WavHeaderParse {
-        chunks,
-        format_code,
+        info,
         sample_rate,
         channels,
         bits_per_sample,
@@ -453,7 +447,7 @@ where
     /// - The source is not a valid WAV file
     /// - Required chunks (fmt, data) are missing
     /// - The format is unsupported
-    pub fn new(reader: R) -> AudioIOResult<Self> {
+    pub fn new(reader: R) -> Result<Self> {
         Self::new_with_path(reader, PathBuf::from("<stream>"))
     }
 
@@ -461,7 +455,7 @@ where
     ///
     /// The path is used for error messages and metadata; the reader
     /// is the actual data source.
-    pub fn new_with_path(mut reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
+    pub fn new_with_path(mut reader: R, file_path: PathBuf) -> Result<Self> {
         // The length comes first, while nothing is buffered, so that no read is repeated.
         let start = reader.stream_position()?;
         let stream_len = reader.seek(SeekFrom::End(0))?;
@@ -475,7 +469,7 @@ where
     ///
     /// `stream_len` is the length of the source from its start; a buffered reader may already hold
     /// its first bytes.
-    pub fn new_with_len(mut reader: R, file_path: PathBuf, stream_len: u64) -> AudioIOResult<Self> {
+    pub fn new_with_len(mut reader: R, file_path: PathBuf, stream_len: u64) -> Result<Self> {
         let mut parsed = parse_wav_header(&mut reader)?;
 
         // A streaming/unfinalised WAV stores 0xFFFFFFFF as the data-chunk size
@@ -489,11 +483,12 @@ where
         };
         let (total_samples, total_frames, adpcm) = parsed.totals(Some(data_size));
 
+        let mut info = parsed.info.clone();
+        info.frames = (total_frames != usize::MAX).then_some(total_frames as u64);
         Ok(StreamedWavFile {
+            info,
             reader,
             file_path,
-            chunks: parsed.chunks,
-            format_code: parsed.format_code,
             sample_rate: parsed.sample_rate,
             channels: parsed.channels,
             bits_per_sample: parsed.bits_per_sample,
@@ -523,9 +518,9 @@ where
     /// # Errors
     ///
     /// Returns an error if the frame is beyond the end of the file or seek fails.
-    pub fn seek_to_frame(&mut self, frame: usize) -> AudioIOResult<()> {
+    pub fn seek_to_frame(&mut self, frame: usize) -> Result<()> {
         if frame > self.total_frames {
-            return Err(AudioIOError::SeekError(format!(
+            return Err(Error::seek_error(format!(
                 "Frame {} is beyond end of file (total frames: {})",
                 frame, self.total_frames
             )));
@@ -544,7 +539,7 @@ where
         };
         let position = byte_offset
             .and_then(|offset| self.data_offset.checked_add(offset))
-            .ok_or_else(|| AudioIOError::SeekError(format!("Frame {frame} lies beyond any possible file size")))?;
+            .ok_or_else(|| Error::seek_error(format!("Frame {frame} lies beyond any possible file size")))?;
         self.reader.seek(SeekFrom::Start(position))?;
         self.leftover.clear();
         if let (Some(adpcm), Some((block, skip))) = (self.adpcm.as_deref_mut(), adpcm_position) {
@@ -558,7 +553,7 @@ where
     }
 
     /// Reset to the beginning of the audio data.
-    pub fn reset(&mut self) -> AudioIOResult<()> {
+    pub fn reset(&mut self) -> Result<()> {
         self.seek_to_frame(0)
     }
 
@@ -642,7 +637,7 @@ where
     ///     .flatten()
     ///     .map(f32::abs)
     ///     .fold(0.0_f32, f32::max);
-    /// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+    /// # Ok::<(), audio_samples_io::error::Error>(())
     /// ```
     pub fn samples<T>(&mut self) -> StreamedSampleIter<'_, R, T>
     where
@@ -673,25 +668,25 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     /// (`usize::MAX` total frames) for the placeholder value, relying on the
     /// underlying `Read` reaching real EOF to end the stream.
     /// [`seek_to_frame`](StreamedWavFile::seek_to_frame)/[`reset`](StreamedWavFile::reset)
-    /// (and so the [`AudioStreamReader`]/[`AudioStreamRead`] trait impls) are
-    /// unavailable — they require `R: Seek`.
-    pub fn new_forward_only(reader: R) -> AudioIOResult<Self> {
+    /// (and so [`AudioReader`](crate::AudioReader)) are unavailable: they require `R: Seek`.
+    pub fn new_forward_only(reader: R) -> Result<Self> {
         Self::new_forward_only_with_path(reader, PathBuf::from("<stream>"))
     }
 
     /// [`new_forward_only`](Self::new_forward_only) with an associated path
     /// for error messages and metadata.
-    pub fn new_forward_only_with_path(mut reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
+    pub fn new_forward_only_with_path(mut reader: R, file_path: PathBuf) -> Result<Self> {
         let mut parsed = parse_wav_header(&mut reader)?;
 
         let data_size = (parsed.declared_data_size != u32::MAX as u64).then_some(parsed.declared_data_size);
         let (total_samples, total_frames, adpcm) = parsed.totals(data_size);
 
+        let mut info = parsed.info.clone();
+        info.frames = (total_frames != usize::MAX).then_some(total_frames as u64);
         Ok(StreamedWavFile {
+            info,
             reader,
             file_path,
-            chunks: parsed.chunks,
-            format_code: parsed.format_code,
             sample_rate: parsed.sample_rate,
             channels: parsed.channels,
             bits_per_sample: parsed.bits_per_sample,
@@ -762,7 +757,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     ///
     /// On an error, the frames decoded before it are still waiting, and the bytes of a block read
     /// in part are kept for the next read, so nothing is lost.
-    fn fill_adpcm(&mut self, frames: usize) -> AudioIOResult<usize> {
+    fn fill_adpcm(&mut self, frames: usize) -> Result<usize> {
         let channels = self.channels as usize;
         let Some(adpcm) = self.adpcm.as_deref_mut() else {
             return Ok(0);
@@ -824,7 +819,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     }
 
     /// Fill `buf` with whole frames; see [`read_whole_frames`].
-    fn read_bytes(&mut self, buf: &mut [u8]) -> AudioIOResult<usize> {
+    fn read_bytes(&mut self, buf: &mut [u8]) -> Result<usize> {
         let frame_bytes = self.bytes_per_frame();
         Ok(read_whole_frames(
             &mut self.reader,
@@ -851,7 +846,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     /// This is the primary zero-allocation read method. After initial buffer
     /// allocation, repeated calls reuse the same memory. The buffer must have the
     /// file's channel count and sample rate, and keeps its layout (see
-    /// [`AudioStreamRead::read_frames_into`]).
+    /// [`AudioReader::read_into`](crate::AudioReader::read_into)).
     ///
     /// # Arguments
     ///
@@ -870,7 +865,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         &mut self,
         buffer: &mut AudioSamples<'_, T>,
         frame_count: NonZeroUsize,
-    ) -> AudioIOResult<usize>
+    ) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -906,22 +901,22 @@ impl<R: std::io::Read> StreamedWavFile<R> {
         let channels = self.channels as usize;
         // Decode straight into the buffer's memory, set to `frames_read` frames.
         let frames = NonZeroUsize::new(frames_read)
-            .ok_or_else(|| AudioIOError::corrupted_data_simple("Read failed", "no frames"))?;
+            .ok_or_else(|| Error::corrupted_data_simple("Read failed", "no frames"))?;
         match crate::traits::planar_slice_for(buffer, frames) {
             Some(out) if channels == 1 => self.decode_read(frames_read, out),
             Some(out) => {
                 let mut scratch = self.take_scratch::<T>(frames_read * channels);
                 self.decode_read(frames_read, &mut scratch);
                 let num_channels = NonZeroU32::new(channels as u32)
-                    .ok_or_else(|| AudioIOError::corrupted_data_simple("Deinterleave failed", "zero channels"))?;
+                    .ok_or_else(|| Error::corrupted_data_simple("Deinterleave failed", "zero channels"))?;
                 let (Some(from), Some(to)) = (
                     non_empty_slice::NonEmptySlice::from_slice(&scratch),
                     non_empty_slice::NonEmptySlice::from_mut_slice(out),
                 ) else {
-                    return Err(AudioIOError::corrupted_data_simple("Deinterleave failed", "no samples"));
+                    return Err(Error::corrupted_data_simple("Deinterleave failed", "no samples"));
                 };
                 audio_samples::simd_conversions::deinterleave_multi(from, to, num_channels)
-                    .map_err(|e| AudioIOError::corrupted_data_simple("Deinterleave failed", e.to_string()))?;
+                    .map_err(|e| Error::corrupted_data_simple("Deinterleave failed", e.to_string()))?;
                 self.scratch = Some(Box::new(scratch));
             },
             // Samples that cannot be written in place are replaced.
@@ -946,7 +941,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     ///
     /// Returns an error if reading fails. The frames read before the failure are in `out`, and
     /// the position is after them.
-    pub fn read_interleaved_into<T>(&mut self, out: &mut [T]) -> AudioIOResult<usize>
+    pub fn read_interleaved_into<T>(&mut self, out: &mut [T]) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -1078,132 +1073,13 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     }
 }
 
-// Implement AudioFileMetadata for StreamedWavFile
-impl<R> AudioFileMetadata for StreamedWavFile<R>
+impl<R> StreamedWavFile<R>
 where
     R: ReadSeek,
 {
-    fn open_metadata<P: AsRef<Path>>(_path: P) -> AudioIOResult<Self>
-    where
-        Self: Sized,
-    {
-        // This doesn't make sense for StreamedWavFile since we need a reader
-        Err(AudioIOError::corrupted_data_simple(
-            "StreamedWavFile requires a reader",
-            "Use StreamedWavFile::new() instead",
-        ))
-    }
-
-    fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
-        let duration = Duration::from_secs_f64(self.total_frames as f64 / self.sample_rate.get() as f64);
-        Ok(BaseAudioInfo::new(
-            self.sample_rate,
-            self.channels,
-            self.bits_per_sample,
-            self.bytes_per_sample,
-            self.byte_rate,
-            self.block_align,
-            self.total_samples,
-            duration,
-            FileType::WAV,
-            self.sample_type.into(),
-        ))
-    }
-
-    fn specific_info(&self) -> impl AudioInfoMarker {
-        WavFileInfo {
-            available_chunks: self.chunks.iter().map(|c| c.id).collect(),
-            encoding: self.format_code,
-            fact_num_samples: None,
-            info_metadata: None,
-        }
-    }
-
-    fn file_type(&self) -> FileType {
-        FileType::WAV
-    }
-
-    fn file_path(&self) -> &Path {
+    /// The path the file was opened from, as given to the constructor.
+    pub fn file_path(&self) -> &Path {
         &self.file_path
-    }
-
-    fn total_samples(&self) -> usize {
-        self.total_samples
-    }
-
-    fn duration(&self) -> AudioIOResult<Duration> {
-        Ok(Duration::from_secs_f64(
-            self.total_frames as f64 / self.sample_rate.get() as f64,
-        ))
-    }
-
-    fn sample_type(&self) -> ValidatedSampleType {
-        self.sample_type
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
-    }
-}
-
-// Implement AudioStreamReader for StreamedWavFile (object-safe streaming trait)
-impl<R> AudioStreamReader for StreamedWavFile<R>
-where
-    R: ReadSeek,
-{
-    #[inline]
-    fn current_frame(&self) -> usize {
-        self.current_frame
-    }
-
-    #[inline]
-    fn remaining_frames(&self) -> usize {
-        self.total_frames.saturating_sub(self.current_frame)
-    }
-
-    #[inline]
-    fn total_frames(&self) -> usize {
-        self.total_frames
-    }
-
-    #[inline]
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate.get()
-    }
-
-    #[inline]
-    fn bytes_per_frame(&self) -> usize {
-        self.block_align as usize
-    }
-
-    #[inline]
-    fn num_channels(&self) -> u16 {
-        self.channels
-    }
-
-    fn seek_to_frame(&mut self, frame: usize) -> AudioIOResult<()> {
-        StreamedWavFile::seek_to_frame(self, frame)
-    }
-
-    fn reset(&mut self) -> AudioIOResult<()> {
-        StreamedWavFile::reset(self)
-    }
-}
-
-// Implement AudioStreamRead for StreamedWavFile (generic streaming read trait)
-impl<R> AudioStreamRead for StreamedWavFile<R>
-where
-    R: ReadSeek,
-{
-    fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frame_count: NonZeroUsize,
-    ) -> AudioIOResult<usize>
-    where
-        T: StandardSample + 'static,
-    {
-        StreamedWavFile::read_frames_into(self, buffer, frame_count)
     }
 }
 
@@ -1618,7 +1494,7 @@ where
     R: ReadSeek,
     T: StandardSample + 'static,
 {
-    type Item = AudioIOResult<AudioSamples<'static, T>>;
+    type Item = Result<AudioSamples<'static, T>>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -1666,7 +1542,7 @@ where
     R: ReadSeek,
     T: StandardSample + 'static,
 {
-    type Item = AudioIOResult<AudioSamples<'static, T>>;
+    type Item = Result<AudioSamples<'static, T>>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -1717,7 +1593,7 @@ where
     R: ReadSeek,
     T: StandardSample + Copy + 'static,
 {
-    type Item = AudioIOResult<T>;
+    type Item = Result<T>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -1776,6 +1652,8 @@ where
 {
 }
 
+crate::traits::impl_audio_reader!(StreamedWavFile, info);
+
 #[cfg(test)]
 mod tests {
     use std::fs::File;
@@ -1817,9 +1695,9 @@ mod tests {
         let file = BufReader::new(File::open("resources/test.wav").expect("Test file not found"));
         let streamed = StreamedWavFile::new(file).expect("Failed to open");
 
-        let base_info = streamed.base_info().expect("Failed to get base info");
-        assert_eq!(base_info.sample_rate, sample_rate!(44100));
-        assert_eq!(base_info.channels, 2);
+        let info = crate::traits::AudioReader::info(&streamed);
+        assert_eq!(info.sample_rate, sample_rate!(44100));
+        assert_eq!(info.channels.get(), 2);
     }
 
     #[test]
@@ -1913,7 +1791,7 @@ mod tests {
         let mono: Vec<i16> = (0..1000).map(|i| (i * 31 % 2000 - 1000) as i16).collect();
         let audio = AudioSamples::new_mono(ndarray::Array1::from_vec(mono.clone()), sample_rate!(8000)).expect("mono");
         let mut bytes = Vec::new();
-        crate::write_with(&mut bytes, &audio, FileType::WAV).expect("write");
+        crate::write_with(&mut bytes, &audio, crate::types::FileType::WAV).expect("write");
         for multi in [false, true] {
             let mut s = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect("new");
             let mut buf = if multi {

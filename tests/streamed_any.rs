@@ -9,11 +9,9 @@
     reason = "tests may panic on a failed check"
 )]
 
-use std::num::NonZeroU32;
-
 use audio_samples::{AudioSamples, nzu, sample_rate};
-use audio_samples_io::traits::{AudioFileMetadata, AudioStreamRead, AudioStreamReader};
-use audio_samples_io::{FileType, StreamedAudioReader, open_streamed_any, open_streamed_dyn, read, write};
+use audio_samples_io::traits::AudioReader;
+use audio_samples_io::{FileType, Format, StreamedAudioReader, open_streamed_any, read, write};
 
 fn stereo_i16(frames: usize) -> AudioSamples<'static, i16> {
     let left: Vec<i16> = (0..frames).map(|i| ((i * 37) % 2000) as i16 - 1000).collect();
@@ -22,13 +20,12 @@ fn stereo_i16(frames: usize) -> AudioSamples<'static, i16> {
     AudioSamples::new_multi_channel(data, sample_rate!(22050)).expect("audio")
 }
 
-fn read_all<S: AudioStreamRead>(stream: &mut S, chunk: usize) -> Vec<i16> {
-    let channels = NonZeroU32::new(u32::from(AudioStreamReader::num_channels(stream))).expect("channels");
-    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(stream)).expect("rate");
+fn read_all<S: AudioReader>(stream: &mut S, chunk: usize) -> Vec<i16> {
+    let info = stream.info().clone();
     let chunk = std::num::NonZeroUsize::new(chunk).expect("chunk");
-    let mut buffer = AudioSamples::<i16>::zeros_multi(channels, chunk, rate);
+    let mut buffer = AudioSamples::<i16>::zeros_multi(info.channels, chunk, info.sample_rate);
     let mut out = Vec::new();
-    while stream.read_frames_into(&mut buffer, chunk).expect("read") > 0 {
+    while stream.read_into(&mut buffer, chunk).expect("read") > 0 {
         out.extend(buffer.to_interleaved_vec().into_vec());
     }
     out
@@ -38,34 +35,26 @@ fn read_all<S: AudioStreamRead>(stream: &mut S, chunk: usize) -> Vec<i16> {
 fn every_format_reads_the_same_samples_as_a_whole_file_read() {
     let audio = stereo_i16(3001);
     let dir = tempfile::tempdir().expect("temp dir");
-    for (ext, file_type) in [
-        ("wav", FileType::WAV),
-        ("flac", FileType::FLAC),
-        ("aiff", FileType::AIFF),
-    ] {
+    for (ext, format) in [("wav", Format::Wav), ("flac", Format::Flac), ("aiff", Format::Aiff)] {
         let path = dir.path().join(format!("any.{ext}"));
         write(&path, &audio).expect("write");
         let expected = read::<_, i16>(&path).expect("read").to_interleaved_vec().into_vec();
 
         let mut stream = open_streamed_any(&path).expect("open");
-        assert_eq!(stream.file_type(), file_type);
-        assert_eq!(AudioStreamReader::total_frames(&stream), 3001);
+        assert_eq!(stream.info().format, format);
+        assert_eq!(stream.info().frames, Some(3001));
+        assert_eq!(stream.info().channels.get(), 2);
         assert_eq!(read_all(&mut stream, 256), expected, "{ext}");
 
         // Seeking works through the enum too.
-        stream.seek_to_frame(3000).expect("seek");
+        stream.seek(3000).expect("seek");
         assert_eq!(read_all(&mut stream, 64), expected[6000..].to_vec(), "{ext} after seek");
 
         // A wrong buffer is refused, as by the wrapped reader.
-        stream.reset().expect("reset");
+        stream.seek(0).expect("seek to the start");
         let mut mono = AudioSamples::<i16>::zeros_mono(nzu!(16), sample_rate!(22050));
-        assert!(stream.read_frames_into(&mut mono, nzu!(16)).is_err());
-        assert_eq!(AudioStreamReader::current_frame(&stream), 0);
-
-        // The trait object gives the same position and format.
-        let dyn_stream = open_streamed_dyn(&path).expect("open dyn");
-        assert_eq!(dyn_stream.total_frames(), 3001);
-        assert_eq!(dyn_stream.num_channels(), 2);
+        assert!(stream.read_into(&mut mono, nzu!(16)).is_err());
+        assert_eq!(stream.position(), 0);
     }
 }
 

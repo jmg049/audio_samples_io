@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 use audio_samples::{AudioSamples, I24, sample_rate};
 use audio_samples_io::flac::{CompressionLevel, FlacFile, StreamedFlacWriter, write_flac};
-use audio_samples_io::traits::{AudioFile, AudioFileRead, AudioStreamWrite, AudioStreamWriter};
+use audio_samples_io::traits::{AudioFile, AudioFileRead, AudioWriter};
 use audio_samples_io::types::{OpenOptions, ValidatedSampleType};
 use ndarray::{Array1, Array2, ShapeBuilder};
 
@@ -268,11 +268,11 @@ fn streamed_chunks_match_the_bulk_encoder() {
                 let end = (start + chunk).min(frames);
                 let part = signal.slice(ndarray::s![.., start..end]).to_owned();
                 writer
-                    .write_frames(&AudioSamples::new_multi_channel(part, sample_rate!(44100)).unwrap())
+                    .write(&AudioSamples::new_multi_channel(part, sample_rate!(44100)).unwrap())
                     .unwrap();
                 start = end;
             }
-            writer.finalize().unwrap();
+            writer.finish().unwrap();
         }
         assert!(out == bulk, "chunks of {chunk}");
     }

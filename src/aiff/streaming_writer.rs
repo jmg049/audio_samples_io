@@ -1,7 +1,7 @@
 //! Streaming AIFF writer.
 //!
 //! [`StreamedAiffWriter`] writes the header when it is created and the samples as they arrive,
-//! so a long recording never has to be held in memory. [`finalize`](AudioStreamWriter::finalize)
+//! so a long recording never has to be held in memory. [`finish`](crate::AudioWriter::finish)
 //! fills in the sizes and the frame count in the header.
 
 use std::io::SeekFrom;
@@ -11,8 +11,7 @@ use audio_samples::{AudioSamples, StandardSample};
 use crate::{
     WriteSeek,
     aiff::aiff_file::{AiffHeaderLayout, write_aiff_header, write_sample_be},
-    error::{AudioIOError, AudioIOResult},
-    traits::{AudioStreamWrite, AudioStreamWriter},
+    error::{Error, Result},
     types::{ValidatedSampleType, channel_frame_view},
 };
 
@@ -25,13 +24,13 @@ const TILE_BYTES: usize = 8 * 1024;
 /// [`write_aiff`](crate::aiff::write_aiff) does. The output sample type is set when the
 /// writer is made, with [`new`](Self::new) or one of `new_u8`, `new_i16`, `new_i24`,
 /// `new_i32`, `new_f32` and `new_f64`; samples given to
-/// [`write_frames`](AudioStreamWrite::write_frames) are converted to it.
+/// [`write`](crate::AudioWriter::write) are converted to it.
 ///
-/// Call [`finalize`](AudioStreamWriter::finalize) when done, or the header keeps sizes of zero:
+/// Call [`finish`](crate::AudioWriter::finish) when done, or the header keeps sizes of zero:
 ///
 /// ```no_run
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples_io::aiff::StreamedAiffWriter;
-/// use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 /// use std::fs::File;
 /// use std::io::BufWriter;
@@ -39,9 +38,9 @@ const TILE_BYTES: usize = 8 * 1024;
 /// let file = BufWriter::new(File::create("output.aiff")?);
 /// let mut writer = StreamedAiffWriter::new_i16(file, 2, 44100)?;
 /// let chunk = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(1024), sample_rate!(44100));
-/// writer.write_frames(&chunk)?;
-/// writer.finalize()?;
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.write(&chunk)?;
+/// writer.finish()?;
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 #[derive(Debug)]
 pub struct StreamedAiffWriter<W>
@@ -50,7 +49,6 @@ where
 {
     writer: W,
     channels: u16,
-    sample_rate: u32,
     sample_type: ValidatedSampleType,
     frames_written: usize,
     data_bytes_written: u64,
@@ -66,37 +64,37 @@ where
     W: WriteSeek,
 {
     /// Create a writer of 8-bit samples (signed on disk, as AIFF stores them).
-    pub fn new_u8(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_u8(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(writer, channels, sample_rate, ValidatedSampleType::U8)
     }
 
     /// Create a writer of 16-bit samples.
-    pub fn new_i16(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i16(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(writer, channels, sample_rate, ValidatedSampleType::I16)
     }
 
     /// Create a writer of 24-bit samples.
-    pub fn new_i24(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i24(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(writer, channels, sample_rate, ValidatedSampleType::I24)
     }
 
     /// Create a writer of 32-bit integer samples.
-    pub fn new_i32(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i32(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(writer, channels, sample_rate, ValidatedSampleType::I32)
     }
 
     /// Create a writer of 32-bit float samples (AIFF-C `fl32`).
-    pub fn new_f32(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_f32(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(writer, channels, sample_rate, ValidatedSampleType::F32)
     }
 
     /// Create a writer of 64-bit float samples (AIFF-C `fl64`).
-    pub fn new_f64(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_f64(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(writer, channels, sample_rate, ValidatedSampleType::F64)
     }
 
     /// Create a writer of `sample_type` samples and write the header, with sizes of zero
-    /// until [`finalize`](AudioStreamWriter::finalize).
+    /// until [`finish`](crate::AudioWriter::finish).
     ///
     /// # Errors
     ///
@@ -107,15 +105,15 @@ where
         channels: u16,
         sample_rate: u32,
         sample_type: ValidatedSampleType,
-    ) -> AudioIOResult<Self> {
+    ) -> Result<Self> {
         if channels == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Invalid channel count",
                 "Channel count must be at least 1",
             ));
         }
         if sample_rate == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Invalid sample rate",
                 "Sample rate must be at least 1 Hz",
             ));
@@ -125,7 +123,6 @@ where
         Ok(Self {
             writer,
             channels,
-            sample_rate,
             sample_type,
             frames_written: 0,
             data_bytes_written: 0,
@@ -141,16 +138,16 @@ where
     }
 }
 
-impl<W> AudioStreamWriter for StreamedAiffWriter<W>
+impl<W> StreamedAiffWriter<W>
 where
     W: WriteSeek,
 {
-    fn flush(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn flush_output(&mut self) -> Result<()> {
         self.writer.flush()?;
         Ok(())
     }
 
-    fn finalize(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn finalize(&mut self) -> Result<()> {
         if self.finalized {
             return Ok(());
         }
@@ -160,7 +157,7 @@ where
         let ssnd_size = 8 + self.data_bytes_written;
         let frames = u32::try_from(self.frames_written).ok();
         let (Some(frames), true) = (frames, form_size <= u64::from(u32::MAX)) else {
-            return Err(AudioIOError::unsupported_format(format!(
+            return Err(Error::unsupported_format(format!(
                 "An AIFF file holds at most 4 GiB and 2^32 - 1 frames; this one took {} bytes and {} frames",
                 form_size + 8,
                 self.frames_written
@@ -185,40 +182,28 @@ where
         Ok(())
     }
 
-    fn is_finalized(&self) -> bool {
-        self.finalized
-    }
-
-    fn frames_written(&self) -> usize {
+    pub(crate) fn frame_count(&self) -> usize {
         self.frames_written
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
     }
 }
 
-impl<W> AudioStreamWrite for StreamedAiffWriter<W>
+impl<W> StreamedAiffWriter<W>
 where
     W: WriteSeek,
 {
-    fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> AudioIOResult<usize>
+    pub(crate) fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
         if self.finalized {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Cannot write to finalized stream",
-                "Call write_frames before finalize()",
+                "Call write before finish",
             ));
         }
         let channels = self.channels as usize;
         if samples.num_channels().get() as usize != channels {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Channel count mismatch",
                 format!(
                     "Writer configured for {} channels, got {} channels",
@@ -248,19 +233,8 @@ where
     }
 }
 
-/// A writer dropped without [`finalize`](AudioStreamWriter::finalize) is not finalised here,
-/// because finalising can fail and `drop` cannot report it. Debug builds print a warning.
-impl<W> Drop for StreamedAiffWriter<W>
-where
-    W: WriteSeek,
-{
-    fn drop(&mut self) {
-        if !self.finalized && self.frames_written > 0 {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "Warning: StreamedAiffWriter dropped without calling finalize(). \
-                 The output file has sizes of zero in its header."
-            );
-        }
-    }
-}
+crate::traits::impl_audio_writer!(StreamedAiffWriter, crate::WriteSeek, w => {
+    let mut w = w;
+    w.finalize()?;
+    Ok(w.writer)
+});

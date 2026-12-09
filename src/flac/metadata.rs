@@ -9,10 +9,10 @@
 use core::fmt::{Display, Formatter, Result as FmtResult};
 use std::collections::HashMap;
 
-use crate::error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at};
+use crate::error::{Error, Result, ErrorPosition, bytes_at};
 use crate::flac::constants::{MD5_SIZE, STREAMINFO_SIZE};
 use crate::flac::error::FlacError;
-use crate::traits::AudioInfoMarker;
+
 use crate::types::ValidatedSampleType;
 
 /// Metadata block types defined by the FLAC specification.
@@ -246,12 +246,12 @@ impl StreamInfo {
     }
 
     /// Get the validated sample type for this stream.
-    pub fn sample_type(&self) -> AudioIOResult<ValidatedSampleType> {
+    pub fn sample_type(&self) -> Result<ValidatedSampleType> {
         match self.bits_per_sample {
             1..=16 => Ok(ValidatedSampleType::I16),
             17..=24 => Ok(ValidatedSampleType::I24),
             25..=32 => Ok(ValidatedSampleType::I32),
-            _ => Err(AudioIOError::corrupted_data_simple(
+            _ => Err(Error::corrupted_data_simple(
                 "Invalid bits per sample",
                 format!("{} bits", self.bits_per_sample),
             )),
@@ -754,7 +754,7 @@ impl FlacMetadata {
     ///
     /// Assumes the "fLaC" marker has already been validated and
     /// the data starts at the first metadata block header.
-    pub fn parse(data: &[u8], start_offset: usize) -> AudioIOResult<Self> {
+    pub fn parse(data: &[u8], start_offset: usize) -> Result<Self> {
         let mut offset = start_offset;
         let mut blocks = Vec::new();
         let mut stream_info: Option<StreamInfo> = None;
@@ -765,14 +765,14 @@ impl FlacMetadata {
             let block_start = offset + 4;
 
             if header.length > 16 * 1024 * 1024 {
-                return Err(AudioIOError::from(FlacError::InvalidMetadataBlockSize {
+                return Err(Error::from(FlacError::InvalidMetadataBlockSize {
                     size: header.length,
                 }));
             }
 
             let block_end = block_start + header.length as usize;
             let Some(block_data) = data.get(block_start..block_end) else {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "Metadata block extends beyond file",
                     format!(
                         "Block {} at offset {}, length {} exceeds file size {}",
@@ -784,7 +784,7 @@ impl FlacMetadata {
                     ErrorPosition::new(offset),
                 ));
             };
-            let block = MetadataBlock::parse(&header, block_data).map_err(AudioIOError::from)?;
+            let block = MetadataBlock::parse(&header, block_data).map_err(Error::from)?;
 
             if let MetadataBlock::StreamInfo(ref info) = block {
                 stream_info = Some(*info);
@@ -798,7 +798,7 @@ impl FlacMetadata {
             }
         }
 
-        let stream_info = stream_info.ok_or_else(|| AudioIOError::from(FlacError::MissingStreamInfo))?;
+        let stream_info = stream_info.ok_or_else(|| Error::from(FlacError::MissingStreamInfo))?;
 
         Ok(FlacMetadata {
             stream_info,
@@ -844,7 +844,42 @@ impl FlacMetadata {
     }
 }
 
-impl AudioInfoMarker for FlacMetadata {}
+impl StreamInfo {
+    /// The [`AudioInfo`](crate::AudioInfo) of a stream with this STREAMINFO, `frames` frames long
+    /// where known.
+    pub(crate) fn audio_info(&self, frames: Option<u64>) -> crate::error::Result<crate::AudioInfo> {
+        use crate::{AudioInfo, ChannelLayout, Codec, FlacDetails, Format, FormatDetails, ValidatedSampleType};
+        let sample_rate = std::num::NonZeroU32::new(self.sample_rate)
+            .ok_or_else(|| crate::Error::malformed(Some(Format::Flac), "STREAMINFO gives a rate of 0"))?;
+        let channels = std::num::NonZeroU32::new(u32::from(self.channels))
+            .ok_or_else(|| crate::Error::malformed(Some(Format::Flac), "STREAMINFO gives no channels"))?;
+        let sample_type = match self.bits_per_sample {
+            1..=16 => ValidatedSampleType::I16,
+            17..=24 => ValidatedSampleType::I24,
+            25..=32 => ValidatedSampleType::I32,
+            bits => {
+                return Err(crate::Error::from(crate::flac::FlacError::InvalidBitsPerSample { bits }));
+            },
+        };
+        Ok(AudioInfo {
+            format: Format::Flac,
+            codec: Codec::Flac,
+            sample_rate,
+            channels,
+            // The FLAC format fixes the order of 1 to 8 channels: the WAVE default layouts.
+            channel_layout: ChannelLayout::default_for(channels.get()),
+            frames,
+            sample_type,
+            bits_per_sample: Some(u16::from(self.bits_per_sample)),
+            bitrate: None,
+            details: FormatDetails::Flac(FlacDetails {
+                block_size: (self.min_block_size, self.max_block_size),
+                frame_size: (self.min_frame_size, self.max_frame_size),
+                md5: (self.md5_signature != [0; 16]).then_some(self.md5_signature),
+            }),
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests {

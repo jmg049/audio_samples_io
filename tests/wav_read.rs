@@ -13,8 +13,8 @@
 mod wav_read {
     use std::path::Path;
 
-    use audio_samples::SampleType;
-    use audio_samples_io::traits::{AudioFile, AudioFileMetadata, AudioFileRead};
+    use audio_samples_io::ValidatedSampleType;
+    use audio_samples_io::traits::{AudioFile, AudioFileRead};
     use audio_samples_io::{OpenOptions, WavFile};
     use hound::{SampleFormat, WavSpec, WavWriter};
 
@@ -58,12 +58,12 @@ mod wav_read {
         }
         w.finalize().unwrap();
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        open(&path);
+        let info = audio_samples_io::info(&path).unwrap();
         assert_eq!(info.sample_rate.get(), 44100);
-        assert_eq!(info.channels, 1);
-        assert_eq!(info.bits_per_sample, 16);
-        assert_eq!(info.sample_type, SampleType::I16);
+        assert_eq!(info.channels.get(), 1);
+        assert_eq!(info.bits_per_sample, Some(16));
+        assert_eq!(info.sample_type, ValidatedSampleType::I16);
 
         std::fs::remove_file(&path).ok();
     }
@@ -106,12 +106,12 @@ mod wav_read {
         }
         w.finalize().unwrap();
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        open(&path);
+        let info = audio_samples_io::info(&path).unwrap();
         assert_eq!(info.sample_rate.get(), 44100);
-        assert_eq!(info.channels, 2);
-        assert_eq!(info.bits_per_sample, 16);
-        assert_eq!(info.sample_type, SampleType::I16);
+        assert_eq!(info.channels.get(), 2);
+        assert_eq!(info.bits_per_sample, Some(16));
+        assert_eq!(info.sample_type, ValidatedSampleType::I16);
 
         std::fs::remove_file(&path).ok();
     }
@@ -154,12 +154,12 @@ mod wav_read {
         }
         w.finalize().unwrap();
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        open(&path);
+        let info = audio_samples_io::info(&path).unwrap();
         assert_eq!(info.sample_rate.get(), 48000);
-        assert_eq!(info.channels, 1);
-        assert_eq!(info.bits_per_sample, 32);
-        assert_eq!(info.sample_type, SampleType::I32);
+        assert_eq!(info.channels.get(), 1);
+        assert_eq!(info.bits_per_sample, Some(32));
+        assert_eq!(info.sample_type, ValidatedSampleType::I32);
 
         std::fs::remove_file(&path).ok();
     }
@@ -203,8 +203,8 @@ mod wav_read {
         w.finalize().unwrap();
 
         let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
-        assert_eq!(info.channels, 2);
+        let info = audio_samples_io::info(&path).unwrap();
+        assert_eq!(info.channels.get(), 2);
         assert_eq!(interleaved_i32(&wav), vec![19, -229_373, 33_587_161, -2_147_483_497]);
 
         std::fs::remove_file(&path).ok();
@@ -227,12 +227,12 @@ mod wav_read {
         }
         w.finalize().unwrap();
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        open(&path);
+        let info = audio_samples_io::info(&path).unwrap();
         assert_eq!(info.sample_rate.get(), 44100);
-        assert_eq!(info.channels, 1);
-        assert_eq!(info.bits_per_sample, 32);
-        assert_eq!(info.sample_type, SampleType::F32);
+        assert_eq!(info.channels.get(), 1);
+        assert_eq!(info.bits_per_sample, Some(32));
+        assert_eq!(info.sample_type, ValidatedSampleType::F32);
 
         std::fs::remove_file(&path).ok();
     }
@@ -278,12 +278,12 @@ mod wav_read {
         }
         w.finalize().unwrap();
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        open(&path);
+        let info = audio_samples_io::info(&path).unwrap();
         assert_eq!(info.sample_rate.get(), 44100);
-        assert_eq!(info.channels, 1);
-        assert_eq!(info.bits_per_sample, 8);
-        assert_eq!(info.sample_type, SampleType::U8);
+        assert_eq!(info.channels.get(), 1);
+        assert_eq!(info.bits_per_sample, Some(8));
+        assert_eq!(info.sample_type, ValidatedSampleType::U8);
 
         std::fs::remove_file(&path).ok();
     }
@@ -328,7 +328,7 @@ mod wav_read {
         w.finalize().unwrap();
 
         let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        let info = audio_samples_io::info(&path).unwrap();
         assert_eq!(info.sample_rate.get(), 192_000);
         assert_eq!(interleaved_i16(&wav), vec![100, -200, 300, -400]);
 
@@ -351,7 +351,7 @@ mod wav_read {
         w.finalize().unwrap();
 
         let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        let info = audio_samples_io::info(&path).unwrap();
         assert_eq!(info.sample_rate.get(), 11025);
         assert_eq!(interleaved_i16(&wav), vec![1000, -2000, 3000, -4000]);
 
@@ -362,20 +362,20 @@ mod wav_read {
 
     #[test]
     fn read_test_wav_opens_without_error() {
-        let wav = open(Path::new("resources/test.wav"));
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        open(Path::new("resources/test.wav"));
+        let info = audio_samples_io::info(Path::new("resources/test.wav")).unwrap();
         assert!(info.sample_rate.get() > 0);
-        assert!(info.channels > 0);
-        assert!(info.total_samples > 0);
+        assert!(info.channels.get() > 0);
+        assert!(info.frames.unwrap() > 0);
     }
 
     #[test]
     fn read_test_wav_sample_count_matches_metadata() {
         let wav = open(Path::new("resources/test.wav"));
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
+        let info = audio_samples_io::info(Path::new("resources/test.wav")).unwrap();
         let audio = <WavFile as AudioFileRead>::read::<f32>(&wav).expect("read failed");
         let total = audio.to_interleaved_vec().len().get();
-        assert_eq!(total, info.total_samples);
+        assert_eq!(total as u64, info.frames.unwrap() * u64::from(info.channels.get()));
     }
 
     // ── boundary values ───────────────────────────────────────────────────────
@@ -461,11 +461,11 @@ mod wav_read {
         }
         w.finalize().unwrap();
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
-        assert_eq!(info.total_samples, 4);
+        open(&path);
+        let info = audio_samples_io::info(&path).unwrap();
+        assert_eq!(info.frames, Some(4));
         let expected_duration_secs = 4.0 / 44100.0f64;
-        let actual_secs = info.duration.as_secs_f64();
+        let actual_secs = info.duration().unwrap().as_secs_f64();
         assert!(
             (actual_secs - expected_duration_secs).abs() < 1e-6,
             "duration {actual_secs} vs expected {expected_duration_secs}"
@@ -490,10 +490,10 @@ mod wav_read {
         }
         w.finalize().unwrap();
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
-        assert_eq!(info.total_samples, 8);
-        assert_eq!(info.channels, 2);
+        open(&path);
+        let info = audio_samples_io::info(&path).unwrap();
+        assert_eq!(info.frames.unwrap() * u64::from(info.channels.get()), 8);
+        assert_eq!(info.channels.get(), 2);
 
         std::fs::remove_file(&path).ok();
     }

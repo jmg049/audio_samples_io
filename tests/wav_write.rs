@@ -291,8 +291,7 @@ mod wav_write {
 
     #[test]
     fn extensible_f32_roundtrip_sample_type_is_f32() {
-        use audio_samples::SampleType;
-        use audio_samples_io::traits::AudioFileMetadata;
+        use audio_samples_io::ValidatedSampleType;
 
         // f32 with more than two channels is written as WAVEFORMATEXTENSIBLE. The sample
         // type must come from the sub-format GUID, not from the valid-bits field.
@@ -307,11 +306,10 @@ mod wav_write {
                 .expect("stack failed");
         write(&path, &three_ch).expect("write failed");
 
-        let wav = open(&path);
-        let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
-        assert_eq!(info.sample_type, SampleType::F32, "extensible f32 parsed as wrong type");
-        assert_eq!(info.channels, 3);
-        assert_eq!(info.bits_per_sample, 32);
+        let info = audio_samples_io::info(&path).unwrap();
+        assert_eq!(info.sample_type, ValidatedSampleType::F32, "extensible f32 parsed as wrong type");
+        assert_eq!(info.channels.get(), 3);
+        assert_eq!(info.bits_per_sample, Some(32));
 
         let _ = sr;
         std::fs::remove_file(&path).ok();

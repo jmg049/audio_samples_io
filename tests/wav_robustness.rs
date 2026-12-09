@@ -157,18 +157,16 @@ fn alaw_decodes_to_linear_pcm() {
 
 #[test]
 fn mulaw_metadata_reports_decoded_i16() {
-    use audio_samples::SampleType;
-    use audio_samples_io::traits::AudioFileMetadata;
+    use audio_samples_io::ValidatedSampleType;
     let fmt = fmt_chunk(0x0007, 1, 8_000, 8);
     let data = [0xFFu8, 0x00, 0x80, 0x7F];
     let bytes = assemble(&fmt, &data, None, None, &[]);
     let path = temp_path("mulaw_meta");
     std::fs::write(&path, &bytes).unwrap();
-    let wav = <WavFile as AudioFile>::open_with_options(&path, OpenOptions::default()).unwrap();
-    let info = <WavFile as AudioFileMetadata>::base_info(&wav).unwrap();
-    // Decoded output is 16-bit linear; sample count equals the number of companded bytes.
-    assert_eq!(info.sample_type, SampleType::I16);
-    assert_eq!(info.total_samples, 4);
+    let info = audio_samples_io::info(&path).unwrap();
+    // Decoded output is 16-bit linear; the frame count equals the number of companded bytes.
+    assert_eq!(info.sample_type, ValidatedSampleType::I16);
+    assert_eq!(info.frames, Some(4));
     std::fs::remove_file(&path).ok();
 }
 
@@ -315,7 +313,7 @@ fn trailing_chunk_after_data_is_ignored() {
 }
 
 /// Every sample of a WAV read through the streamed reader, `chunk` frames at a time.
-fn streamed_i16(bytes: &[u8], chunk: usize) -> audio_samples_io::error::AudioIOResult<Vec<i16>> {
+fn streamed_i16(bytes: &[u8], chunk: usize) -> audio_samples_io::error::Result<Vec<i16>> {
     use audio_samples::AudioSamples;
     use audio_samples_io::wav::StreamedWavFile;
     use std::num::{NonZeroU32, NonZeroUsize};
@@ -396,7 +394,11 @@ fn whole_file_reads_decode_companded_data_followed_by_a_chunk() {
             let path = temp_path(name);
             std::fs::write(&path, &bytes).expect("write temp wav");
             let info = audio_samples_io::info(&path).expect("info");
-            assert_eq!(info.total_samples, data.len(), "{name} channels {channels}");
+            assert_eq!(
+                info.frames,
+                Some((data.len() / usize::from(channels)) as u64),
+                "{name} channels {channels}"
+            );
             let read = audio_samples_io::read::<_, i16>(&path).expect("read");
             assert_eq!(
                 read.to_interleaved_vec().into_vec(),
@@ -428,7 +430,7 @@ fn whole_file_reads_decode_adpcm_data_followed_by_a_chunk() {
     let path = temp_path("d_adpcm");
     std::fs::write(&path, &bytes).expect("write temp wav");
     let info = audio_samples_io::info(&path).expect("info");
-    assert_eq!(info.total_samples, expected.len());
+    assert_eq!(info.frames, Some(expected.len() as u64));
     let read = audio_samples_io::read::<_, i16>(&path).expect("read");
     assert_eq!(read.to_interleaved_vec().into_vec(), expected);
     std::fs::remove_file(&path).ok();

@@ -12,7 +12,7 @@
 //! way the rest of the reader tolerates truncated/streaming files.
 
 use crate::{
-    error::{AudioIOError, AudioIOResult},
+    error::{Error, Result},
     wav::fmt::FmtChunk,
 };
 
@@ -64,7 +64,7 @@ pub fn decoded_sample_count(fmt: &FmtChunk<'_>, data_len: usize) -> usize {
 ///
 /// Dispatches on the fmt chunk's format code; returns an error for non-ADPCM formats or
 /// malformed headers (missing `wSamplesPerBlock`, zero block size, etc.).
-pub fn decode(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
+pub fn decode(fmt: &FmtChunk<'_>, data: &[u8]) -> Result<Vec<i16>> {
     let mut decoder = AdpcmDecoder::new(fmt)?;
     let mut out = Vec::with_capacity(decoded_sample_count(fmt, data.len()));
     for block in data.chunks_exact(decoder.block_align()) {
@@ -107,7 +107,7 @@ impl AdpcmDecoder {
     ///
     /// The format is not ADPCM, or its fmt chunk lacks a field the decoder needs, or its blocks are
     /// too short to hold their own headers.
-    pub(crate) fn new(fmt: &FmtChunk<'_>) -> AudioIOResult<Self> {
+    pub(crate) fn new(fmt: &FmtChunk<'_>) -> Result<Self> {
         use crate::wav::FormatCode;
         let channels = fmt.channels() as usize;
         let block_align = fmt.block_align() as usize;
@@ -115,16 +115,16 @@ impl AdpcmDecoder {
             FormatCode::MsAdpcm => (Variant::Ms, ms_coefficients(fmt)?, "MS"),
             FormatCode::ImaAdpcm => (Variant::Ima, Vec::new(), "IMA"),
             other => {
-                return Err(AudioIOError::unsupported_format(format!(
+                return Err(Error::unsupported_format(format!(
                     "not an ADPCM format: {other}"
                 )));
             },
         };
         let spb = samples_per_block(fmt).ok_or_else(|| {
-            AudioIOError::unsupported_format(format!("{name} ADPCM fmt chunk missing wSamplesPerBlock"))
+            Error::unsupported_format(format!("{name} ADPCM fmt chunk missing wSamplesPerBlock"))
         })?;
         if channels == 0 || block_align == 0 {
-            return Err(AudioIOError::unsupported_format(format!(
+            return Err(Error::unsupported_format(format!(
                 "invalid {name} ADPCM parameters"
             )));
         }
@@ -135,7 +135,7 @@ impl AdpcmDecoder {
             Variant::Ima => 4 * channels,
         };
         if block_align < header_len {
-            return Err(AudioIOError::unsupported_format(format!(
+            return Err(Error::unsupported_format(format!(
                 "{name} ADPCM blocks of {block_align} bytes are shorter than their {header_len}-byte header"
             )));
         }
@@ -147,7 +147,7 @@ impl AdpcmDecoder {
             Variant::Ima => spb.min(1 + 8 * ((block_align - header_len) / 4 / channels)),
         };
         if frames_per_block == 0 {
-            return Err(AudioIOError::unsupported_format(format!(
+            return Err(Error::unsupported_format(format!(
                 "{name} ADPCM fmt chunk declares no samples per block"
             )));
         }
@@ -306,20 +306,20 @@ impl AdpcmDecoder {
 }
 
 /// The coefficient pairs of a Microsoft ADPCM fmt chunk.
-fn ms_coefficients(fmt: &FmtChunk<'_>) -> AudioIOResult<Vec<(i32, i32)>> {
+fn ms_coefficients(fmt: &FmtChunk<'_>) -> Result<Vec<(i32, i32)>> {
     let ext = fmt.as_bytes();
     // Extension layout: [18..20] wSamplesPerBlock, [20..22] wNumCoef, [22..] aCoef pairs.
     if ext.len() < 22 {
-        return Err(AudioIOError::unsupported_format(
+        return Err(Error::unsupported_format(
             "MS ADPCM fmt chunk missing coefficient table",
         ));
     }
     let num_coef = u16::from_le_bytes([ext[20], ext[21]]) as usize;
     if ext.len() < 22 + num_coef * 4 {
-        return Err(AudioIOError::unsupported_format("MS ADPCM coefficient table truncated"));
+        return Err(Error::unsupported_format("MS ADPCM coefficient table truncated"));
     }
     if num_coef == 0 {
-        return Err(AudioIOError::unsupported_format("invalid MS ADPCM parameters"));
+        return Err(Error::unsupported_format("invalid MS ADPCM parameters"));
     }
     Ok((0..num_coef)
         .map(|i| {
@@ -389,22 +389,22 @@ mod tests {
     }
 
     // The block-at-a-time decoder written as one pass over the data, to check the decoder against.
-    fn reference_ms(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
+    fn reference_ms(fmt: &FmtChunk<'_>, data: &[u8]) -> Result<Vec<i16>> {
         let channels = fmt.channels() as usize;
         let block_align = fmt.block_align() as usize;
         let spb = samples_per_block(fmt)
-            .ok_or_else(|| AudioIOError::unsupported_format("MS ADPCM fmt chunk missing wSamplesPerBlock"))?;
+            .ok_or_else(|| Error::unsupported_format("MS ADPCM fmt chunk missing wSamplesPerBlock"))?;
         let ext = fmt.as_bytes();
 
         // Extension layout: [18..20] wSamplesPerBlock, [20..22] wNumCoef, [22..] aCoef pairs.
         if ext.len() < 22 {
-            return Err(AudioIOError::unsupported_format(
+            return Err(Error::unsupported_format(
                 "MS ADPCM fmt chunk missing coefficient table",
             ));
         }
         let num_coef = u16::from_le_bytes([ext[20], ext[21]]) as usize;
         if ext.len() < 22 + num_coef * 4 {
-            return Err(AudioIOError::unsupported_format("MS ADPCM coefficient table truncated"));
+            return Err(Error::unsupported_format("MS ADPCM coefficient table truncated"));
         }
         let coefs: Vec<(i32, i32)> = (0..num_coef)
             .map(|i| {
@@ -416,7 +416,7 @@ mod tests {
             })
             .collect();
         if coefs.is_empty() || block_align == 0 || channels == 0 {
-            return Err(AudioIOError::unsupported_format("invalid MS ADPCM parameters"));
+            return Err(Error::unsupported_format("invalid MS ADPCM parameters"));
         }
 
         let header_len = 7 * channels; // per channel: 1 predictor index + 2 delta + 2 samp1 + 2 samp2
@@ -485,13 +485,13 @@ mod tests {
         Ok(out)
     }
 
-    fn reference_ima(fmt: &FmtChunk<'_>, data: &[u8]) -> AudioIOResult<Vec<i16>> {
+    fn reference_ima(fmt: &FmtChunk<'_>, data: &[u8]) -> Result<Vec<i16>> {
         let channels = fmt.channels() as usize;
         let block_align = fmt.block_align() as usize;
         let spb = samples_per_block(fmt)
-            .ok_or_else(|| AudioIOError::unsupported_format("IMA ADPCM fmt chunk missing wSamplesPerBlock"))?;
+            .ok_or_else(|| Error::unsupported_format("IMA ADPCM fmt chunk missing wSamplesPerBlock"))?;
         if channels == 0 || block_align == 0 {
-            return Err(AudioIOError::unsupported_format("invalid IMA ADPCM parameters"));
+            return Err(Error::unsupported_format("invalid IMA ADPCM parameters"));
         }
 
         let header_len = 4 * channels; // per channel: 2-byte initial sample + 1-byte index + 1 reserved

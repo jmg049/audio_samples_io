@@ -12,9 +12,9 @@ use std::{io::Cursor, num::NonZeroU32};
 
 use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 use audio_samples_io::{
-    AudioFileMetadata, AudioStreamReader, FileType, OpusFile, StreamedAudioReader, StreamedAudioWriter,
+    AudioInfo, FileType, OpusFile, StreamedAudioReader, StreamedAudioWriter,
     opus::{DEFAULT_BITRATE, OpusReadOptions, StreamedOpusFile, StreamedOpusWriter, write_opus},
-    traits::{AudioFile, AudioFileRead, AudioStreamRead, AudioStreamWrite, AudioStreamWriter},
+    traits::{AudioFile, AudioFileRead, AudioReader, AudioWriter},
 };
 
 /// A tone of `frames` frames at `rate`, the same in every channel but scaled per channel.
@@ -31,6 +31,12 @@ fn tone(rate: u32, channels: u32, frames: usize) -> AudioSamples<'static, f32> {
         .collect();
     let data = ndarray::Array2::from_shape_vec((channels as usize, frames), planar).expect("shape");
     AudioSamples::new_multi_channel(data, rate).expect("audio")
+}
+
+/// What the headers of the Ogg Opus file in `bytes` say.
+fn header_info(bytes: &[u8]) -> AudioInfo {
+    let stream = audio_samples_io::open_streamed_opus_reader(Cursor::new(bytes.to_vec())).expect("open");
+    stream.info().clone()
 }
 
 fn encode(audio: &AudioSamples<'_, f32>) -> Vec<u8> {
@@ -77,13 +83,10 @@ fn round_trip_keeps_length_channels_and_signal() {
         for frames in [1usize, 959, 960, 48_000, 48_123] {
             let audio = tone(48_000, channels, frames);
             let bytes = encode(&audio);
+            let info = header_info(&bytes);
+            assert_eq!(info.frames, Some(frames as u64), "{channels} ch, {frames} frames");
+            assert_eq!(info.channels.get(), channels);
             let file = OpusFile::from_bytes(bytes, "mem.opus".into()).expect("parse");
-            assert_eq!(
-                file.samples_per_channel().expect("frames"),
-                frames,
-                "{channels} ch, {frames} frames"
-            );
-            assert_eq!(file.num_channels(), channels as u16);
             let decoded = file.read::<f32>().expect("decode");
             assert_eq!(decoded.samples_per_channel().get(), frames);
             assert_eq!(decoded.num_channels().get(), channels);
@@ -123,10 +126,11 @@ fn files_go_through_the_format_independent_functions() {
 
     assert_eq!(FileType::detect(&path), FileType::Opus);
     let info = audio_samples_io::info(&path).expect("info");
-    assert_eq!(info.file_type, FileType::Opus);
+    assert_eq!(info.format, audio_samples_io::Format::Ogg);
+    assert_eq!(info.codec, audio_samples_io::Codec::Opus);
     assert_eq!(info.sample_rate.get(), 48_000);
-    assert_eq!(info.channels, 2);
-    assert_eq!(info.total_samples, 48_000);
+    assert_eq!(info.channels.get(), 2);
+    assert_eq!(info.frames, Some(24_000));
     assert_eq!(
         audio_samples_io::peek_native_type(&path).expect("peek"),
         audio_samples_io::ValidatedSampleType::F32
@@ -157,8 +161,8 @@ fn streamed_read_equals_whole_read() {
     let whole = file.read::<f32>().expect("decode");
 
     let mut stream = audio_samples_io::open_streamed_opus_reader(Cursor::new(bytes)).expect("open");
-    assert_eq!(AudioStreamReader::total_frames(&stream), 30_001);
-    assert_eq!(AudioStreamReader::sample_rate(&stream), 48_000);
+    assert_eq!(stream.info().frames, Some((30_001) as u64));
+    assert_eq!(stream.sample_rate(), 48_000);
     let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(1000), sample_rate!(48_000));
     let mut left = Vec::new();
     let mut right = Vec::new();
@@ -171,7 +175,7 @@ fn streamed_read_equals_whole_read() {
         left.extend_from_slice(&block[..n]);
         right.extend_from_slice(&block[n..2 * n]);
     }
-    assert_eq!(AudioStreamReader::remaining_frames(&stream), 0);
+    assert_eq!(stream.remaining_frames(), 0);
     left.extend(right);
     assert_eq!(left, planar(&whole));
 }
@@ -190,10 +194,10 @@ fn seeks_land_on_the_exact_frame() {
     let mut buffer = AudioSamples::<f32>::zeros_mono(nzu!(2000), sample_rate!(48_000));
     for target in [50_000usize, 10, 0, 95_000, 30_000] {
         stream.seek_to_frame(target).expect("seek");
-        assert_eq!(AudioStreamReader::current_frame(&stream), target);
+        assert_eq!(stream.current_frame(), target);
         let n = stream.read_frames_into(&mut buffer, nzu!(2000)).expect("read");
         assert_eq!(n, 2000.min(96_000 - target));
-        assert_eq!(AudioStreamReader::current_frame(&stream), target + n);
+        assert_eq!(stream.current_frame(), target + n);
         // The decoder restarts before the target, so the samples are close but not always equal.
         let got = &buffer.as_slice().expect("block")[..n];
         let snr = snr_db(&whole[target..target + n], got);
@@ -209,8 +213,8 @@ fn seeks_land_on_the_exact_frame() {
         0
     );
     assert!(stream.seek_to_frame(96_001).is_err());
-    stream.reset().expect("reset");
-    assert_eq!(AudioStreamReader::current_frame(&stream), 0);
+    stream.seek_to_frame(0).expect("seek to the start");
+    assert_eq!(stream.current_frame(), 0);
 }
 
 #[test]
@@ -229,14 +233,11 @@ fn streamed_writer_matches_whole_file_writer() {
             }
             let end = (start + size).min(20_000);
             let block = audio.slice_samples(start..end).expect("block");
-            assert_eq!(writer.write_frames(&block).expect("write"), end - start);
+            writer.write(&block).expect("write");
             start = end;
         }
         assert_eq!(writer.frames_written(), 20_000);
-        writer.finalize().expect("finalize");
-        writer.finalize().expect("finalize twice");
-        assert!(writer.is_finalized());
-        assert!(writer.write_frames(&audio).is_err(), "write after finalize");
+        writer.finish().expect("finish");
     }
     assert_eq!(bytes, expected);
 }
@@ -270,13 +271,11 @@ fn streamed_writer_flush_reaches_the_writer() {
         flushed: flushed.clone(),
     };
     let mut writer = StreamedOpusWriter::new(sink, 1, 48_000).expect("writer");
-    writer.write_frames(&audio).expect("write");
+    writer.write(&audio).expect("write");
     assert!(flushed.borrow().is_empty());
     writer.flush().expect("flush");
     assert!(flushed.borrow().starts_with(b"OggS"), "the headers reached the writer");
-    writer.finalize().expect("finalize");
-    writer.flush().expect("flush after finalize does nothing");
-    drop(writer);
+    writer.finish().expect("finish");
     assert_eq!(*flushed.borrow(), encode(&audio));
 }
 
@@ -288,30 +287,23 @@ fn format_independent_streaming_handles_opus() {
 
     let mut writer = audio_samples_io::create_streamed::<_, i16>(&path, 1, 48_000).expect("create");
     assert!(matches!(writer, StreamedAudioWriter::Opus(_)));
-    writer.write_frames(&audio).expect("write");
-    writer.finalize().expect("finalize");
-    drop(writer);
+    writer.write(&audio).expect("write");
+    writer.finish().expect("finish");
     assert_eq!(std::fs::read(&path).expect("file"), encode(&audio));
 
     let mut cursor = Cursor::new(Vec::new());
     let mut writer =
         audio_samples_io::create_streamed_with::<_, f32>(&mut cursor, 1, 48_000, FileType::Opus).expect("create_with");
-    writer.write_frames(&audio).expect("write");
-    writer.finalize().expect("finalize");
-    drop(writer);
+    writer.write(&audio).expect("write");
+    writer.finish().expect("finish");
     assert_eq!(cursor.into_inner(), encode(&audio));
 
     let mut reader = audio_samples_io::open_streamed_any(&path).expect("open any");
     assert!(matches!(reader, StreamedAudioReader::Opus(_)));
-    assert_eq!(reader.file_type(), FileType::Opus);
-    assert_eq!(AudioStreamReader::total_frames(&reader), 12_345);
+    assert_eq!(reader.info().format, audio_samples_io::Format::Ogg);
+    assert_eq!(reader.info().frames, Some((12_345) as u64));
     let mut buffer = AudioSamples::<f32>::zeros_mono(nzu!(12_345), sample_rate!(48_000));
-    assert_eq!(
-        reader.read_frames_into(&mut buffer, nzu!(12_345)).expect("read"),
-        12_345
-    );
-    let dyn_reader = audio_samples_io::open_streamed_dyn(&path).expect("open dyn");
-    assert_eq!(dyn_reader.total_frames(), 12_345);
+    assert_eq!(reader.read_into(&mut buffer, nzu!(12_345)).expect("read"), 12_345);
 }
 
 /// The rates the encoder codes at without resampling.
@@ -326,17 +318,19 @@ fn round_trips_at_every_input_rate() {
             let frame = (rate / 50) as usize;
             for frames in [1, rate as usize / 10, frame * 7 + 3, rate as usize] {
                 let audio = tone(rate, channels, frames);
-                let file = OpusFile::from_bytes(encode(&audio), "mem.opus".into()).expect("parse");
+                let bytes = encode(&audio);
+                let file = OpusFile::from_bytes(bytes.clone(), "mem.opus".into()).expect("parse");
                 let case = format!("{rate} Hz, {channels} ch, {frames} frames");
 
                 assert_eq!(file.opus_info().input_sample_rate, rate, "{case}");
                 assert_eq!(file.sample_rate(), rate, "{case}");
-                assert_eq!(file.samples_per_channel().expect("frames"), frames, "{case}");
-                let info = file.base_info().expect("info");
+                let info = header_info(&bytes);
                 assert_eq!(info.sample_rate.get(), rate, "{case}");
-                assert_eq!(info.total_samples, frames * channels as usize, "{case}");
+                assert_eq!(info.frames, Some(frames as u64), "{case}");
+                assert_eq!(info.channels.get(), channels, "{case}");
                 let seconds = frames as f64 / f64::from(rate);
-                assert!((info.duration.as_secs_f64() - seconds).abs() < 1e-9, "{case}");
+                let duration = info.duration().expect("duration");
+                assert!((duration.as_secs_f64() - seconds).abs() < 1e-9, "{case}");
 
                 let decoded = file.read::<f32>().expect("decode");
                 assert_eq!(decoded.sample_rate().get(), rate, "{case}");
@@ -371,7 +365,6 @@ fn streamed_writer_matches_whole_file_writer_at_every_rate() {
 
             let mut bytes = Vec::new();
             let mut writer = StreamedOpusWriter::new(&mut bytes, channels as u16, rate).expect("writer");
-            assert_eq!(AudioStreamWriter::sample_rate(&writer), rate);
             let mut start = 0;
             for size in [1usize, 319, 1000, 777].iter().cycle() {
                 if start == total {
@@ -379,11 +372,10 @@ fn streamed_writer_matches_whole_file_writer_at_every_rate() {
                 }
                 let end = (start + size).min(total);
                 let block = audio.slice_samples(start..end).expect("block");
-                writer.write_frames(&block).expect("write");
+                writer.write(&block).expect("write");
                 start = end;
             }
-            writer.finalize().expect("finalize");
-            drop(writer);
+            writer.finish().expect("finish");
             assert_eq!(bytes, expected, "{rate} Hz, {channels} ch");
         }
     }
@@ -396,14 +388,12 @@ fn create_streamed_writes_every_input_rate() {
         let audio = tone(rate, 2, rate as usize / 2);
         let path = temp_path(&dir, &format!("tone{rate}.opus"));
         let mut writer = audio_samples_io::create_streamed::<_, f32>(&path, 2, rate).expect("create");
-        assert_eq!(AudioStreamWriter::sample_rate(&writer), rate);
-        writer.write_frames(&audio).expect("write");
-        writer.finalize().expect("finalize");
-        drop(writer);
+        writer.write(&audio).expect("write");
+        writer.finish().expect("finish");
         assert_eq!(std::fs::read(&path).expect("file"), encode(&audio), "{rate} Hz");
         let info = audio_samples_io::info(&path).expect("info");
         assert_eq!(info.sample_rate.get(), rate);
-        assert_eq!(info.total_samples, rate as usize / 2 * 2);
+        assert_eq!(info.frames, Some(u64::from(rate) / 2));
         let read: AudioSamples<'static, f32> = audio_samples_io::read(&path).expect("read");
         assert_eq!(read.sample_rate().get(), rate);
         assert_eq!(read.samples_per_channel().get(), rate as usize / 2);
@@ -483,9 +473,9 @@ fn writing_other_rates_and_layouts_is_an_error() {
 
     // A block whose rate or channel count differs from the writer's is refused.
     let mut writer = StreamedOpusWriter::new(Vec::new(), 1, 48_000).expect("writer");
-    assert!(writer.write_frames(&tone(44_100, 1, 100)).is_err());
-    assert!(writer.write_frames(&tone(16_000, 1, 100)).is_err());
-    assert!(writer.write_frames(&tone(48_000, 2, 100)).is_err());
+    assert!(writer.write(&tone(44_100, 1, 100)).is_err());
+    assert!(writer.write(&tone(16_000, 1, 100)).is_err());
+    assert!(writer.write(&tone(48_000, 2, 100)).is_err());
     assert_eq!(writer.frames_written(), 0);
 }
 
@@ -497,7 +487,7 @@ fn reads_refuse_buffers_of_another_rate_or_layout() {
     assert!(stream.read_frames_into(&mut wrong_rate, nzu!(100)).is_err());
     let mut wrong_channels = AudioSamples::<f32>::zeros_mono(nzu!(100), sample_rate!(48_000));
     assert!(stream.read_frames_into(&mut wrong_channels, nzu!(100)).is_err());
-    assert_eq!(AudioStreamReader::current_frame(&stream), 0);
+    assert_eq!(stream.current_frame(), 0);
 }
 
 #[test]
@@ -519,9 +509,10 @@ fn damaged_input_is_an_error() {
 /// them to 48 000 and 24 000 frames.
 #[test]
 fn decodes_files_from_libopus() {
+    let info = audio_samples_io::info("resources/libopus_stereo.opus").expect("info");
+    assert_eq!(info.channels.get(), 2);
+    assert_eq!(info.frames, Some(48_000));
     let stereo = OpusFile::open("resources/libopus_stereo.opus").expect("open stereo");
-    assert_eq!(stereo.num_channels(), 2);
-    assert_eq!(stereo.samples_per_channel().expect("frames"), 48_000);
     assert_eq!(stereo.opus_info().pre_skip, 312);
     assert!(stereo.opus_info().comments.iter().any(|c| c == "title=ffmpeg tone"));
     let audio = stereo.read::<f32>().expect("decode stereo");
@@ -549,7 +540,6 @@ fn header_rate_opus_cannot_decode_at_reads_at_48_khz() {
     let file = OpusFile::open(path).expect("open");
     assert_eq!(file.opus_info().input_sample_rate, 44_100);
     assert_eq!(file.sample_rate(), 48_000);
-    assert_eq!(file.samples_per_channel().expect("frames"), 48_000);
     let audio = file.read::<f32>().expect("decode");
     assert_eq!(audio.sample_rate().get(), 48_000);
     assert_eq!(audio.samples_per_channel().get(), 48_000);
@@ -560,15 +550,15 @@ fn header_rate_opus_cannot_decode_at_reads_at_48_khz() {
 
     let info = audio_samples_io::info(path).expect("info");
     assert_eq!(info.sample_rate.get(), 48_000);
-    assert_eq!(info.total_samples, 96_000);
+    assert_eq!(info.frames, Some(48_000));
     let stream = audio_samples_io::open_streamed_opus(path).expect("open streamed");
-    assert_eq!(AudioStreamReader::sample_rate(&stream), 48_000);
-    assert_eq!(AudioStreamReader::total_frames(&stream), 48_000);
+    assert_eq!(stream.sample_rate(), 48_000);
+    assert_eq!(stream.info().frames, Some((48_000) as u64));
 }
 
 /// Reads `stream` to the end in blocks of `block` frames and returns planar samples.
 fn read_all<R: audio_samples_io::ReadSeek>(stream: &mut StreamedOpusFile<R>, block: usize) -> Vec<f32> {
-    let channels = AudioStreamReader::num_channels(stream) as usize;
+    let channels = stream.info().channels.get() as usize;
     let rate = NonZeroU32::new(stream.sample_rate()).expect("rate");
     let block = std::num::NonZeroUsize::new(block).expect("block");
     let mut buffer = if channels == 1 {
@@ -600,12 +590,11 @@ fn streamed_read_equals_whole_read_at_every_rate() {
             let whole = file.read::<f32>().expect("decode");
             let mut stream = audio_samples_io::open_streamed_opus_reader(Cursor::new(bytes)).expect("open");
             let case = format!("{rate} Hz, {channels} ch");
-            assert_eq!(AudioStreamReader::sample_rate(&stream), rate, "{case}");
-            assert_eq!(AudioStreamReader::total_frames(&stream), frames, "{case}");
-            let base = stream.base_info().expect("info");
-            assert_eq!(base.sample_rate.get(), rate, "{case}");
+            assert_eq!(stream.sample_rate(), rate, "{case}");
+            assert_eq!(stream.info().frames, Some((frames) as u64), "{case}");
+            assert_eq!(stream.info().sample_rate.get(), rate, "{case}");
             assert_eq!(read_all(&mut stream, 777), planar(&whole), "{case}");
-            assert_eq!(AudioStreamReader::current_frame(&stream), frames, "{case}");
+            assert_eq!(stream.current_frame(), frames, "{case}");
         }
     }
 }
@@ -627,10 +616,10 @@ fn seeks_count_frames_at_the_decode_rate() {
     let mut buffer = AudioSamples::<f32>::zeros_mono(nzu!(800), sample_rate!(16_000));
     for target in [16_000usize, 5, 0, 31_500, 9_999] {
         stream.seek_to_frame(target).expect("seek");
-        assert_eq!(AudioStreamReader::current_frame(&stream), target);
+        assert_eq!(stream.current_frame(), target);
         let n = stream.read_frames_into(&mut buffer, nzu!(800)).expect("read");
         assert_eq!(n, 800.min(total - target));
-        assert_eq!(AudioStreamReader::current_frame(&stream), target + n);
+        assert_eq!(stream.current_frame(), target + n);
         let got = &buffer.as_slice().expect("block")[..n];
         let snr = snr_db(&whole[target..target + n], got);
         assert!(
@@ -646,7 +635,7 @@ fn seeks_count_frames_at_the_decode_rate() {
     stream.seek_to_frame(100).expect("seek");
     let mut wrong = AudioSamples::<f32>::zeros_mono(nzu!(800), sample_rate!(48_000));
     assert!(stream.read_frames_into(&mut wrong, nzu!(800)).is_err());
-    assert_eq!(AudioStreamReader::current_frame(&stream), 100);
+    assert_eq!(stream.current_frame(), 100);
 }
 
 /// `sample_rate: Some(48_000)` reads at 48 kHz whatever the file was written at, with the
@@ -666,15 +655,14 @@ fn the_48_khz_option_reads_every_file_at_48_khz() {
 
         let file = OpusFile::from_bytes_with_options(bytes.clone(), "mem.opus".into(), options).expect("parse");
         assert_eq!(file.opus_info().input_sample_rate, rate, "{case}");
-        assert_eq!(file.samples_per_channel().expect("frames"), frames * scale, "{case}");
         let whole = file.read::<f32>().expect("decode");
         assert_eq!(whole.sample_rate().get(), 48_000, "{case}");
         assert_eq!(whole.samples_per_channel().get(), frames * scale, "{case}");
 
         let mut stream = audio_samples_io::open_streamed_opus_reader_with_options(Cursor::new(bytes.clone()), options)
             .expect("open");
-        assert_eq!(AudioStreamReader::sample_rate(&stream), 48_000, "{case}");
-        assert_eq!(AudioStreamReader::total_frames(&stream), frames * scale, "{case}");
+        assert_eq!(stream.sample_rate(), 48_000, "{case}");
+        assert_eq!(stream.info().frames, Some((frames * scale) as u64), "{case}");
         assert_eq!(read_all(&mut stream, 1000), planar(&whole), "{case}");
 
         let path = temp_path(&dir, &format!("tone{rate}.opus"));
@@ -683,7 +671,7 @@ fn the_48_khz_option_reads_every_file_at_48_khz() {
         assert_eq!(opened.sample_rate(), 48_000, "{case}");
         let streamed = audio_samples_io::open_streamed_opus_with_options(&path, options).expect("open streamed");
         assert_eq!(streamed.sample_rate(), 48_000, "{case}");
-        assert_eq!(AudioStreamReader::total_frames(&streamed), frames * scale, "{case}");
+        assert_eq!(streamed.info().frames, Some((frames * scale) as u64), "{case}");
     }
 }
 
@@ -702,7 +690,7 @@ fn read_options_pick_any_opus_rate() {
         assert_eq!(decoded.samples_per_channel().get(), rate as usize);
         let stream = audio_samples_io::open_streamed_opus_reader_with_options(Cursor::new(bytes.clone()), options)
             .expect("open");
-        assert_eq!(AudioStreamReader::total_frames(&stream), rate as usize);
+        assert_eq!(stream.info().frames, Some((rate as usize) as u64));
     }
     for rate in [0u32, 11_025, 44_100, 96_000] {
         let options = OpusReadOptions {

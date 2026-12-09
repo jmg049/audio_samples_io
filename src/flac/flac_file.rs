@@ -4,7 +4,7 @@
 //! FLAC files. It follows the same patterns as `WavFile`:
 //!
 //! - Uses `AudioDataSource` for backing (owned, memory-mapped, or borrowed)
-//! - Implements `AudioFile`, `AudioFileMetadata`, `AudioFileRead`, `AudioFileWrite`
+//! - Implements `AudioFile` and `AudioFileRead`
 //! - Uses `ValidatedSampleType` and the `ConvertTo` traits for sample conversion
 //! - Delegates to `DataChunk`-style abstractions for raw sample access
 
@@ -15,7 +15,6 @@ use std::{
     num::NonZeroU32,
     ops::Range,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use audio_samples::{
@@ -34,13 +33,13 @@ use super::{
 };
 use crate::{
     MAX_MMAP_SIZE,
-    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
+    error::{Error, Result, ErrorPosition, bytes_at},
     flac::{
         encoder::{EncoderConfig, FrameEncoder},
         md5::Md5,
     },
-    traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioFileWrite, AudioInfoMarker},
-    types::{AudioDataSource, BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType, channel_frame_view},
+    traits::{AudioFile, AudioFileRead},
+    types::{AudioDataSource, OpenOptions, ValidatedSampleType, channel_frame_view},
 };
 
 /// Maximum FLAC file size we'll handle (4GB)
@@ -80,8 +79,6 @@ impl Display for FlacFileInfo {
     }
 }
 
-impl AudioInfoMarker for FlacFileInfo {}
-
 /// High-level FLAC file representation.
 ///
 /// Mirrors the design of `WavFile`:
@@ -101,6 +98,7 @@ pub struct FlacFile<'a> {
     /// Byte offset where audio frames start
     audio_data_offset: usize,
     /// Validated sample type
+    #[cfg_attr(not(feature = "numpy"), expect(dead_code, reason = "read by the NumPy path"))]
     sample_type: ValidatedSampleType,
     /// Samples per channel: STREAMINFO's count, or, when STREAMINFO gives 0 (unknown), the
     /// count found from the last frame.
@@ -415,46 +413,10 @@ impl<'a> FlacFile<'a> {
     }
 }
 
-impl<'a> AudioFileMetadata for FlacFile<'a> {
-    fn open_metadata<P: AsRef<Path>>(path: P) -> AudioIOResult<Self>
-    where
-        Self: Sized,
-    {
-        Self::open_with_options(path, OpenOptions::default())
-    }
-
-    fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
-        let si = &self.stream_info;
-        let channels = si.channels as u16;
-        let bits_per_sample = si.bits_per_sample as u16;
-        let bytes_per_sample = bits_per_sample.div_ceil(8);
-        let block_align = channels * bytes_per_sample;
-        let sample_rate = NonZeroU32::new(si.sample_rate)
-            .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "sample rate cannot be zero"))?;
-        let byte_rate = sample_rate.get() * block_align as u32;
-
-        // In FLAC STREAMINFO, `total_samples` is ALREADY the per-channel sample count
-        // (the FLAC spec calls this "inter-channel samples").
-        let samples_per_channel = self.total_samples as usize;
-        let total_all_channels = samples_per_channel.saturating_mul(channels as usize);
-        let duration = Duration::from_secs_f64(samples_per_channel as f64 / sample_rate.get() as f64);
-
-        Ok(BaseAudioInfo::new(
-            sample_rate,
-            channels,
-            bits_per_sample,
-            bytes_per_sample,
-            byte_rate,
-            block_align,
-            total_all_channels,
-            duration,
-            FileType::FLAC,
-            self.sample_type.into(),
-        ))
-    }
-
-    #[allow(refining_impl_trait)]
-    fn specific_info(&self) -> FlacFileInfo {
+impl<'a> FlacFile<'a> {
+    /// The FLAC-specific information: the metadata blocks in the file and the STREAMINFO MD5
+    /// signature, block sizes and frame sizes.
+    pub fn specific_info(&self) -> FlacFileInfo {
         let si = &self.stream_info;
         FlacFileInfo {
             metadata_blocks: self.metadata_blocks.iter().map(|(t, _)| *t).collect(),
@@ -466,35 +428,50 @@ impl<'a> AudioFileMetadata for FlacFile<'a> {
         }
     }
 
-    fn file_type(&self) -> FileType {
-        FileType::FLAC
+    #[cfg(feature = "numpy")]
+    pub(crate) fn base_info(&self) -> Result<crate::types::BaseAudioInfo> {
+        let si = &self.stream_info;
+        let channels = si.channels as u16;
+        let bits_per_sample = si.bits_per_sample as u16;
+        let bytes_per_sample = bits_per_sample.div_ceil(8);
+        let block_align = channels * bytes_per_sample;
+        let sample_rate = std::num::NonZeroU32::new(si.sample_rate)
+            .ok_or_else(|| Error::corrupted_data_simple("Invalid sample rate", "sample rate cannot be zero"))?;
+        let byte_rate = sample_rate.get() * block_align as u32;
+
+        // In FLAC STREAMINFO, `total_samples` is ALREADY the per-channel sample count
+        // (the FLAC spec calls this "inter-channel samples").
+        let samples_per_channel = self.total_samples as usize;
+        let total_all_channels = samples_per_channel.saturating_mul(channels as usize);
+        let duration = std::time::Duration::from_secs_f64(samples_per_channel as f64 / sample_rate.get() as f64);
+
+        Ok(crate::types::BaseAudioInfo::new(
+            sample_rate,
+            channels,
+            bits_per_sample,
+            bytes_per_sample,
+            byte_rate,
+            block_align,
+            total_all_channels,
+            duration,
+            crate::types::FileType::FLAC,
+            self.sample_type.into(),
+        ))
     }
 
-    fn file_path(&self) -> &Path {
+    /// The path the file was opened from, as given to the constructor.
+    pub fn file_path(&self) -> &Path {
         self.file_path.as_path()
     }
 
-    fn total_samples(&self) -> usize {
-        // STREAMINFO counts samples per channel.
-        (self.total_samples as usize).saturating_mul(usize::from(self.num_channels()))
-    }
-
-    fn duration(&self) -> AudioIOResult<Duration> {
-        self.base_info().map(|info| info.duration)
-    }
-
-    fn sample_type(&self) -> ValidatedSampleType {
-        self.sample_type
-    }
-
-    fn num_channels(&self) -> u16 {
+    pub(crate) fn num_channels(&self) -> u16 {
         self.stream_info.channels as u16
     }
 }
 
 impl<'a> AudioFile for FlacFile<'a> {
     #[deny(clippy::indexing_slicing)]
-    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> AudioIOResult<Self>
+    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> Result<Self>
     where
         Self: Sized,
     {
@@ -511,11 +488,11 @@ impl<'a> AudioFile for FlacFile<'a> {
 impl<'a> FlacFile<'a> {
     /// Parse an open FLAC file, mapped or read into memory as `options` say.
     #[deny(clippy::indexing_slicing)]
-    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> AudioIOResult<Self> {
+    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> Result<Self> {
         let file_size = file.metadata()?.len();
 
         if file_size > MAX_FLAC_SIZE {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "File too large",
                 format!("File size {} exceeds maximum {} bytes", file_size, MAX_FLAC_SIZE),
             ));
@@ -536,7 +513,7 @@ impl<'a> FlacFile<'a> {
 
         // Validate FLAC marker
         if bytes.len() < 4 {
-            return Err(AudioIOError::corrupted_data(
+            return Err(Error::corrupted_data(
                 "File too small to be a valid FLAC file",
                 format!("File size: {}", bytes.len()),
                 ErrorPosition::new(0).with_description("start of file"),
@@ -546,7 +523,7 @@ impl<'a> FlacFile<'a> {
         let marker: [u8; 4] = bytes_at(bytes, 0, "FLAC marker")?;
 
         if marker != FLAC_MARKER {
-            return Err(AudioIOError::FlacError(FlacError::invalid_marker(marker)));
+            return Err(Error::from(FlacError::invalid_marker(marker)));
         }
 
         // Parse metadata blocks
@@ -565,14 +542,14 @@ impl<'a> FlacFile<'a> {
 
             // Check for reserved/invalid types
             if matches!(block_type_enum, MetadataBlockType::Reserved(n) if n > 126) {
-                return Err(AudioIOError::FlacError(FlacError::InvalidMetadataBlockType(block_type)));
+                return Err(Error::from(FlacError::InvalidMetadataBlockType(block_type)));
             }
 
             let data_start = offset + 4;
             let data_end = data_start + block_size;
 
             let Some(block_data) = bytes.get(data_start..data_end) else {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "Metadata block extends beyond file",
                     format!("Block type {:?}, size {}", block_type_enum, block_size),
                     ErrorPosition::new(offset),
@@ -581,14 +558,14 @@ impl<'a> FlacFile<'a> {
 
             // Parse STREAMINFO (required, must be first)
             if block_type_enum == MetadataBlockType::StreamInfo {
-                stream_info = Some(StreamInfo::from_bytes(block_data).map_err(AudioIOError::FlacError)?);
+                stream_info = Some(StreamInfo::from_bytes(block_data).map_err(Error::from)?);
             }
 
             metadata_blocks.push((block_type_enum, data_start..data_end));
             offset = data_end;
         }
 
-        let stream_info = stream_info.ok_or(AudioIOError::FlacError(FlacError::MissingStreamInfo))?;
+        let stream_info = stream_info.ok_or(Error::from(FlacError::MissingStreamInfo))?;
 
         // Determine sample type from bits per sample
         let sample_type = match stream_info.bits_per_sample {
@@ -596,7 +573,7 @@ impl<'a> FlacFile<'a> {
             17..=24 => ValidatedSampleType::I24,
             25..=32 => ValidatedSampleType::I32,
             _ => {
-                return Err(AudioIOError::FlacError(FlacError::InvalidBitsPerSample {
+                return Err(Error::from(FlacError::InvalidBitsPerSample {
                     bits: stream_info.bits_per_sample,
                 }));
             },
@@ -657,15 +634,15 @@ pub(crate) fn samples_from_last_frame(frames: &[u8], stream_info: &StreamInfo) -
 }
 
 impl<'a> AudioFileRead<'a> for FlacFile<'a> {
-    fn read<T>(&'a self) -> AudioIOResult<AudioSamples<'a, T>>
+    fn read<T>(&'a self) -> Result<AudioSamples<'a, T>>
     where
         T: StandardSample + 'static,
     {
         let sample_rate = NonZeroU32::new(self.stream_info.sample_rate)
-            .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "sample rate cannot be zero"))?;
+            .ok_or_else(|| Error::corrupted_data_simple("Invalid sample rate", "sample rate cannot be zero"))?;
 
         let num_channels = self.stream_info.channels as usize;
-        let flat = self.decode_all_frames_typed::<T>().map_err(AudioIOError::FlacError)?;
+        let flat = self.decode_all_frames_typed::<T>().map_err(Error::from)?;
 
         if num_channels == 1 {
             let arr = ndarray::Array1::from_vec(flat);
@@ -673,25 +650,25 @@ impl<'a> AudioFileRead<'a> for FlacFile<'a> {
         } else {
             let spc = flat.len() / num_channels;
             let arr = ndarray::Array2::from_shape_vec((num_channels, spc), flat)
-                .map_err(|e| AudioIOError::corrupted_data_simple("Array shape error", e.to_string()))?;
+                .map_err(|e| Error::corrupted_data_simple("Array shape error", e.to_string()))?;
             AudioSamples::new_multi_channel(arr, sample_rate).map_err(Into::into)
         }
     }
 
-    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> AudioIOResult<()>
+    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> Result<()>
     where
         T: StandardSample + 'static,
     {
         crate::traits::check_read_buffer(audio, usize::from(self.num_channels()), self.stream_info.sample_rate)?;
         // Decode all frames
-        let decoded = self.decode_all_frames().map_err(AudioIOError::FlacError)?;
+        let decoded = self.decode_all_frames().map_err(Error::from)?;
 
         let num_channels = decoded.num_channels();
         let samples_per_channel = decoded.samples_per_channel();
         let total_samples = num_channels * samples_per_channel;
 
         if total_samples != audio.total_samples().get() {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Sample count mismatch",
                 format!(
                     "FLAC has {} samples, buffer has {}",
@@ -702,7 +679,7 @@ impl<'a> AudioFileRead<'a> for FlacFile<'a> {
         }
 
         if num_channels != audio.num_channels().get() as usize {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Channel count mismatch",
                 format!(
                     "FLAC has {} channels, buffer has {}",
@@ -715,22 +692,6 @@ impl<'a> AudioFileRead<'a> for FlacFile<'a> {
         // Use DecodedAudio's conversion to get planar samples
         let planar_data = decoded.read_samples_planar::<T>()?;
         crate::traits::fill_planar(audio, planar_data, num_channels)
-    }
-}
-
-impl<'a> AudioFileWrite for FlacFile<'a> {
-    fn write<P, T>(&mut self, out_fp: P) -> AudioIOResult<()>
-    where
-        P: AsRef<Path>,
-        T: StandardSample + 'static,
-    {
-        // Read current audio as target type
-        let audio = self.read::<T>()?;
-
-        // Write using the public function
-        let mut file = crate::fastio::open_for_overwrite(out_fp.as_ref())?;
-        write_flac(BufWriter::new(&mut file), &audio, CompressionLevel::DEFAULT)?;
-        Ok(crate::fastio::finish_overwrite(&mut file)?)
     }
 }
 
@@ -748,7 +709,7 @@ impl<'a> AudioFileWrite for FlacFile<'a> {
 /// that decoders can verify the file; [`write_flac_without_md5`] leaves it out.
 ///
 /// With the `flac-parallel` feature, frames are encoded on rayon's global thread pool.
-pub fn write_flac<W: Write, T>(writer: W, audio: &AudioSamples<T>, level: CompressionLevel) -> AudioIOResult<()>
+pub fn write_flac<W: Write, T>(writer: W, audio: &AudioSamples<T>, level: CompressionLevel) -> Result<()>
 where
     T: StandardSample + 'static,
 {
@@ -762,7 +723,7 @@ pub fn write_flac_without_md5<W: Write, T>(
     writer: W,
     audio: &AudioSamples<T>,
     level: CompressionLevel,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + 'static,
 {
@@ -778,7 +739,7 @@ pub(crate) fn write_flac_file<T, U>(
     audio: &AudioSamples<T>,
     level: CompressionLevel,
     md5: bool,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + ConvertTo<U> + 'static,
     U: StandardSample + 'static,
@@ -875,7 +836,7 @@ fn write_flac_stream<W: Write, T, U>(
     audio: &AudioSamples<T>,
     level: CompressionLevel,
     md5: [u8; 16],
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + ConvertTo<U> + 'static,
     U: StandardSample + 'static,
@@ -885,7 +846,7 @@ where
     let samples_per_channel = audio.samples_per_channel().get();
 
     if channels == 0 || channels > 8 {
-        return Err(AudioIOError::FlacError(FlacError::InvalidChannelCount {
+        return Err(Error::from(FlacError::InvalidChannelCount {
             channels: channels.min(255) as u8,
         }));
     }
@@ -943,7 +904,7 @@ where
                     },
                 )
                 .collect::<Result<_, FlacError>>()
-                .map_err(AudioIOError::FlacError)?;
+                .map_err(Error::from)?;
             for frame in &frames {
                 writer.write_all(frame)?;
             }
@@ -963,7 +924,7 @@ where
             }
             let frame = encoder
                 .encode(block.as_slice(), bits_per_sample, sample_rate, frame_number)
-                .map_err(AudioIOError::FlacError)?;
+                .map_err(Error::from)?;
             writer.write_all(frame)?;
             frame_number += 1;
             start += len;
@@ -1214,31 +1175,14 @@ mod tests {
         assert!(err < 1e-3, "MSE between i16-converted-to-f64 and raw f64 was {err}");
     }
 
-    /// `total_samples` counts every channel, as `base_info` does.
-    #[test]
-    fn test_flac_total_samples_counts_all_channels() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("stereo.flac");
-        let audio =
-            AudioSamples::new_multi_channel(ndarray::Array2::<i16>::zeros((2, 1000)), sample_rate!(44100)).unwrap();
-        write_flac(File::create(&path).unwrap(), &audio, CompressionLevel::FASTEST).unwrap();
-        let flac = FlacFile::open_with_options(&path, OpenOptions::default()).unwrap();
-        let info = flac.base_info().unwrap();
-        assert_eq!(info.channels, 2);
-        assert_eq!(flac.total_samples(), info.total_samples);
-        assert_eq!(
-            flac.samples_per_channel().unwrap() as u64,
-            flac.stream_info().total_samples
-        );
-    }
-
+    #[cfg(feature = "numpy")]
     #[test]
     fn test_flac_base_info() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file = FlacFile::open_metadata(flac_path).expect("open metadata");
+        let flac_file = FlacFile::open(flac_path).expect("open");
 
         let info = flac_file.base_info().expect("base_info");
-        assert_eq!(info.file_type, FileType::FLAC);
+        assert_eq!(info.file_type, crate::types::FileType::FLAC);
         assert!(info.sample_rate.get() > 0);
         assert!(info.channels > 0);
         assert!(info.total_samples > 0);
@@ -1246,6 +1190,7 @@ mod tests {
     }
 
     /// total_samples from base_info == channels * samples_per_channel.
+    #[cfg(feature = "numpy")]
     #[test]
     fn test_flac_base_info_total_samples_consistent() {
         let flac_path = Path::new("resources/test.flac");
@@ -1541,9 +1486,9 @@ mod tests {
         }
 
         // Verify the file can be opened and has correct metadata
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
-        let info = flac.base_info().unwrap();
-        assert_eq!(info.channels, 2, "should have 2 channels");
+        let flac = FlacFile::open(&out_path).unwrap();
+        let info = crate::info(&out_path).unwrap();
+        assert_eq!(info.channels.get(), 2, "should have 2 channels");
         assert_eq!(info.sample_rate.get(), sr.get(), "sample rate");
 
         let back = flac.read::<i16>().expect("read stereo FASTEST");
@@ -1929,10 +1874,11 @@ mod tests {
     #[test]
     fn test_lib_info_test_flac() {
         let info = crate::info("resources/test.flac").expect("lib::info");
-        assert_eq!(info.file_type, FileType::FLAC);
-        assert!(info.channels > 0);
+        assert_eq!(info.format, crate::Format::Flac);
+        assert_eq!(info.codec, crate::Codec::Flac);
         assert!(info.sample_rate.get() > 0);
-        assert!(info.total_samples > 0);
+        assert!(info.frames.is_some_and(|f| f > 0));
+        assert!(info.bitrate.is_some());
     }
 
     #[test]
@@ -1951,7 +1897,7 @@ mod tests {
     fn test_lib_info_and_read_channels_consistent() {
         let info = crate::info("resources/test.flac").expect("lib::info");
         let samples = crate::read::<_, i16>("resources/test.flac").expect("lib::read");
-        assert_eq!(samples.num_channels().get() as u16, info.channels);
+        assert_eq!(samples.num_channels(), info.channels);
         assert_eq!(samples.sample_rate().get(), info.sample_rate.get());
     }
 
@@ -2060,11 +2006,10 @@ mod tests {
         let flac_path = Path::new("resources/test.flac");
 
         let info = crate::info(flac_path).expect("lib::info should succeed");
-        assert_eq!(info.file_type, FileType::FLAC);
-        assert!(info.channels > 0);
+        assert_eq!(info.format, crate::Format::Flac);
 
         let samples = crate::read::<_, i16>(flac_path).expect("lib::read should succeed");
         assert!(samples.total_samples().get() > 0);
-        assert_eq!(samples.num_channels().get() as u16, info.channels);
+        assert_eq!(samples.num_channels(), info.channels);
     }
 }

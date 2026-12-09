@@ -1,18 +1,18 @@
 //! Non-seekable streaming WAV writer (`WavSink`).
 //!
 //! Unlike [`StreamedWavWriter`](crate::wav::StreamedWavWriter), which backpatches the RIFF and
-//! `data` size fields on `finalize()` and therefore needs `Write + Seek`, `WavSink` writes a
+//! `data` size fields on [`finish`](crate::AudioWriter::finish) and therefore needs `Write + Seek`, `WavSink` writes a
 //! *final* header up front and never seeks. This makes it suitable for `!Seek` sinks such as
 //! stdout, pipes, and network sockets.
 //!
 //! Two modes:
-//! * **Known length** — pass `Some(total_frames)`; the header carries exact sizes and the sink verifies on `finalize()`
+//! * **Known length** — pass `Some(total_frames)`; the header carries exact sizes and the sink verifies on `finish`
 //!   that exactly that many frames were written.
 //! * **Unknown length** — pass `None`; the header uses the `0xFFFFFFFF` streaming convention. The resulting file is
 //!   non-standard but widely readable (this crate's reader clamps such sizes to the bytes actually present).
 //!
 //! [`WavSink::with_metadata`] adds LIST/INFO tags and cue points, written after the data by
-//! `finalize()`. That needs a known length: the header counts the metadata in the RIFF size, and
+//! `finish`. That needs a known length: the header counts the metadata in the RIFF size, and
 //! an open-ended `data` chunk would swallow anything written after it.
 
 use std::io::Write;
@@ -20,8 +20,7 @@ use std::io::Write;
 use audio_samples::{AudioSamples, StandardSample};
 
 use crate::{
-    error::{AudioIOError, AudioIOResult},
-    traits::{AudioStreamWrite, AudioStreamWriter},
+    error::{Error, Result},
     types::ValidatedSampleType,
     wav::{
         WavMetadata,
@@ -38,7 +37,6 @@ where
 {
     writer: W,
     channels: u16,
-    sample_rate: u32,
     sample_type: ValidatedSampleType,
     /// Declared total frame count when the length is known up front; `None` for unknown length.
     declared_frames: Option<usize>,
@@ -65,7 +63,7 @@ where
         sample_rate: u32,
         sample_type: ValidatedSampleType,
         total_frames: Option<usize>,
-    ) -> AudioIOResult<Self> {
+    ) -> Result<Self> {
         Self::with_metadata(
             writer,
             channels,
@@ -94,9 +92,9 @@ where
         sample_type: ValidatedSampleType,
         total_frames: Option<usize>,
         metadata: &WavMetadata,
-    ) -> AudioIOResult<Self> {
+    ) -> Result<Self> {
         if channels == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Invalid channel count",
                 "Channel count must be at least 1",
             ));
@@ -112,7 +110,7 @@ where
                         .ok()
                         .and_then(|len| riff_size.checked_add(len))
                         .ok_or_else(|| {
-                            AudioIOError::unsupported_format(format!(
+                            Error::unsupported_format(format!(
                                 "A WAV file holds at most 4 GiB; {frames} frames and {} bytes of metadata would exceed it",
                                 metadata.len()
                             ))
@@ -122,7 +120,7 @@ where
                 header
             },
             None if !metadata.is_empty() => {
-                return Err(AudioIOError::unsupported_format(
+                return Err(Error::unsupported_format(
                     "WAV metadata needs a known length: pass total_frames, or write with StreamedWavWriter",
                 ));
             },
@@ -134,7 +132,6 @@ where
         Ok(WavSink {
             writer,
             channels,
-            sample_rate,
             sample_type,
             declared_frames: total_frames,
             frames_written: 0,
@@ -151,24 +148,24 @@ where
     }
 }
 
-impl<W> AudioStreamWrite for WavSink<W>
+impl<W> WavSink<W>
 where
     W: Write,
 {
-    fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> AudioIOResult<usize>
+    pub(crate) fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
         if self.finalized {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Cannot write to finalized stream",
-                "Call write_frames before finalize()",
+                "Call write before finish",
             ));
         }
 
         let input_channels = samples.num_channels();
         if input_channels.get() != self.channels as u32 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Channel count mismatch",
                 format!(
                     "Sink configured for {} channels, got {} channels",
@@ -183,7 +180,7 @@ where
         if let Some(declared) = self.declared_frames
             && self.frames_written + frames_per_channel > declared
         {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Too many frames for declared length",
                 format!(
                     "Sink declared {declared} frames; writing {} more would exceed it (already {})",
@@ -201,16 +198,16 @@ where
     }
 }
 
-impl<W> AudioStreamWriter for WavSink<W>
+impl<W> WavSink<W>
 where
     W: Write,
 {
-    fn flush(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn flush_output(&mut self) -> Result<()> {
         self.writer.flush()?;
         Ok(())
     }
 
-    fn finalize(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn finalize(&mut self) -> Result<()> {
         if self.finalized {
             return Ok(());
         }
@@ -220,7 +217,7 @@ where
         if let Some(declared) = self.declared_frames
             && self.frames_written != declared
         {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Frame count does not match declared length",
                 format!(
                     "Sink declared {declared} frames but {} were written",
@@ -243,22 +240,16 @@ where
         Ok(())
     }
 
-    fn is_finalized(&self) -> bool {
-        self.finalized
-    }
-
-    fn frames_written(&self) -> usize {
+    pub(crate) fn frame_count(&self) -> usize {
         self.frames_written
     }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
-    }
 }
+
+crate::traits::impl_audio_writer!(WavSink, std::io::Write, w => {
+    let mut w = w;
+    w.finalize()?;
+    Ok(w.writer)
+});
 
 #[cfg(test)]
 mod tests {
@@ -266,10 +257,7 @@ mod tests {
 
     use super::*;
     use crate::wav::{WavFile, wav_file_len};
-    use crate::{
-        OpenOptions,
-        traits::{AudioFile, AudioFileRead},
-    };
+    use crate::traits::{AudioFile, AudioFileRead};
 
     #[test]
     fn known_length_sink_produces_exact_standard_file() {
@@ -287,7 +275,7 @@ mod tests {
 
         let path = std::env::temp_dir().join(format!("wavsink_{}.wav", std::process::id()));
         std::fs::write(&path, &buf).expect("write temp file");
-        let wav = <WavFile as AudioFile>::open_with_options(&path, OpenOptions::default()).expect("open temp wav");
+        let wav = <WavFile as AudioFile>::open(&path).expect("open temp wav");
         let read = <WavFile as AudioFileRead>::read::<i16>(&wav).expect("read wav");
         assert_eq!(read.samples_per_channel().get(), 256);
         std::fs::remove_file(&path).ok();
@@ -305,7 +293,7 @@ mod tests {
         // 0xFFFFFFFF size fields, but our reader clamps and reads the real 100 frames.
         let path = std::env::temp_dir().join(format!("wavsink_inf_{}.wav", std::process::id()));
         std::fs::write(&path, &buf).expect("write temp file");
-        let wav = <WavFile as AudioFile>::open_with_options(&path, OpenOptions::default()).expect("open temp wav");
+        let wav = <WavFile as AudioFile>::open(&path).expect("open temp wav");
         let read = <WavFile as AudioFileRead>::read::<i16>(&wav).expect("read wav");
         assert_eq!(read.samples_per_channel().get(), 100);
         std::fs::remove_file(&path).ok();

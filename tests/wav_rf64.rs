@@ -121,8 +121,8 @@ fn rf64_data_size_comes_from_ds64_not_eof_clamp() {
 
     let base = info(&path).expect("info");
     assert_eq!(
-        base.total_samples,
-        samples.len(),
+        base.frames,
+        Some(samples.len() as u64),
         "ds64 data size must win over EOF clamping"
     );
 

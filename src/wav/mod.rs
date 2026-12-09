@@ -49,7 +49,7 @@ pub use streaming_writer::StreamedWavWriter;
 pub use wav_file::{WavFile, WavMetadata};
 
 use crate::{
-    error::{AudioIOError, AudioIOResult},
+    error::{Error, Result},
     wav::error::WavError,
 };
 
@@ -215,10 +215,10 @@ impl ExtendedFormatInfo {
         0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71, 0x00, 0x00,
     ];
 
-    pub const fn try_new(valid_bits_per_sample: u16, channel_mask: u32, sub_format: [u8; 16]) -> AudioIOResult<Self> {
-        // Catch invalid sub-format GUIDs at const construction time
+    pub fn try_new(valid_bits_per_sample: u16, channel_mask: u32, sub_format: [u8; 16]) -> Result<Self> {
+        // Catch invalid sub-format GUIDs at construction time
         match FormatCode::const_from(u16::from_le_bytes([sub_format[0], sub_format[1]])) {
-            FormatCode::Unknown(_) => Err(AudioIOError::WavError(WavError::invalid_subformat())),
+            FormatCode::Unknown(_) => Err(Error::from(WavError::invalid_subformat())),
             format_code => Ok(ExtendedFormatInfo {
                 valid_bits_per_sample,
                 channel_mask,

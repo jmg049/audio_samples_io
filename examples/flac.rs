@@ -1,8 +1,8 @@
 #[cfg(feature = "flac")]
-use audio_samples_io::error::AudioIOResult;
+use audio_samples_io::error::Result;
 
 #[cfg(feature = "flac")]
-pub fn main() -> AudioIOResult<()> {
+pub fn main() -> Result<()> {
     use std::time::Duration;
 
     use audio_samples::{AudioSamples, sample_rate, sine_wave};

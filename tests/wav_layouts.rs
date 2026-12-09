@@ -11,12 +11,7 @@
 use std::io::Cursor;
 
 use audio_samples::{AudioData, AudioSamples, I24, sample_rate, traits::StandardSample};
-use audio_samples_io::{
-    create_streamed_writer,
-    traits::{AudioStreamWrite, AudioStreamWriter},
-    types::FileType,
-    write_with,
-};
+use audio_samples_io::{create_streamed_writer, traits::AudioWriter, types::FileType, write_with};
 use ndarray::{Array1, Array2, ShapeBuilder, s};
 
 /// A value for channel `c`, frame `f` that differs across channels, frames and bytes.
@@ -67,9 +62,8 @@ fn check_layouts<T: StandardSample + 'static>(make: impl Fn(i64) -> T) {
 
             let mut out = Vec::new();
             let mut w = create_streamed_writer::<_, T>(Cursor::new(&mut out), channels as u16, 44100).expect("write");
-            w.write_frames(&audio).expect("write");
-            w.finalize().expect("finalize");
-            drop(w);
+            w.write(&audio).expect("write");
+            w.finish().expect("finish");
             assert!(
                 data_chunk(&out) == expected.as_slice(),
                 "streamed {what}, {channels} channels"

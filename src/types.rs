@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 #[cfg(any(feature = "wav", feature = "flac"))]
@@ -19,8 +19,7 @@ use audio_samples::I24;
 use audio_samples::SampleType;
 use memmap2::Mmap;
 
-use crate::error::AudioIOError;
-use crate::traits::AudioInfoMarker;
+use crate::error::Error;
 
 /// Meant to reflect the SampleType enum but only allow valid sample types for audio files, everthing but unknown
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +49,7 @@ impl ValidatedSampleType {
 }
 
 impl TryFrom<SampleType> for ValidatedSampleType {
-    type Error = AudioIOError;
+    type Error = Error;
 
     fn try_from(value: SampleType) -> Result<Self, Self::Error> {
         match value {
@@ -60,7 +59,7 @@ impl TryFrom<SampleType> for ValidatedSampleType {
             SampleType::I32 => Ok(ValidatedSampleType::I32),
             SampleType::F32 => Ok(ValidatedSampleType::F32),
             SampleType::F64 => Ok(ValidatedSampleType::F64),
-            _ => Err(AudioIOError::unsupported_format(format!(
+            _ => Err(Error::unsupported_format(format!(
                 "Unsupported sample type: {value:?}"
             ))),
         }
@@ -78,13 +77,6 @@ impl From<ValidatedSampleType> for SampleType {
             ValidatedSampleType::F64 => SampleType::F64,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AudioInfo<I: AudioInfoMarker> {
-    pub fp: PathBuf,
-    pub base_info: BaseAudioInfo,
-    pub specific_info: I,
 }
 
 /// Audio file container format types
@@ -255,6 +247,36 @@ impl FileType {
         match sniffed {
             FileType::Unknown => Self::from_path(path),
             known => known,
+        }
+    }
+}
+
+impl FileType {
+    /// The [`Format`](crate::Format) of this file type; `None` for [`FileType::Unknown`]. Ogg
+    /// Opus and other Ogg both give [`Format::Ogg`](crate::Format::Ogg).
+    pub const fn to_format(self) -> Option<crate::Format> {
+        match self {
+            FileType::WAV => Some(crate::Format::Wav),
+            FileType::MP3 => Some(crate::Format::Mp3),
+            FileType::OGG | FileType::Opus => Some(crate::Format::Ogg),
+            FileType::FLAC => Some(crate::Format::Flac),
+            FileType::AIFF => Some(crate::Format::Aiff),
+            FileType::Unknown => None,
+        }
+    }
+}
+
+impl From<crate::Format> for FileType {
+    /// The file type of a format: [`FileType::Opus`] for Ogg, the only Ogg codec this crate
+    /// reads, and [`FileType::Unknown`] for formats `FileType` has no value for.
+    fn from(format: crate::Format) -> Self {
+        match format {
+            crate::Format::Wav => FileType::WAV,
+            crate::Format::Mp3 => FileType::MP3,
+            crate::Format::Ogg => FileType::Opus,
+            crate::Format::Flac => FileType::FLAC,
+            crate::Format::Aiff => FileType::AIFF,
+            _ => FileType::Unknown,
         }
     }
 }

@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use audio_samples::{AudioSamples, I24, traits::StandardSample};
 use ndarray::{Array1, Array2};
 
-use crate::error::{AudioIOError, AudioIOResult};
+use crate::error::{Error, Result};
 
 /// Decoded FLAC audio data.
 ///
@@ -66,7 +66,7 @@ impl DecodedAudio {
     ///
     /// This is the main method for getting decoded audio as AudioSamples.
     /// The returned AudioSamples owns its data, so it can be coerced to any lifetime.
-    pub fn read_samples<'a, T>(&self, sample_rate: NonZeroU32) -> AudioIOResult<AudioSamples<'a, T>>
+    pub fn read_samples<'a, T>(&self, sample_rate: NonZeroU32) -> Result<AudioSamples<'a, T>>
     where
         T: StandardSample + 'static,
     {
@@ -74,7 +74,7 @@ impl DecodedAudio {
         let samples_per_channel = self.samples_per_channel();
 
         if num_channels == 0 || samples_per_channel == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Empty audio data",
                 "No channels or samples",
             ));
@@ -96,7 +96,7 @@ impl DecodedAudio {
                 }
             }
             let arr = Array2::from_shape_vec((num_channels, samples_per_channel), flat)
-                .map_err(|e| AudioIOError::corrupted_data_simple("Array shape error", e.to_string()))?;
+                .map_err(|e| Error::corrupted_data_simple("Array shape error", e.to_string()))?;
             AudioSamples::new_multi_channel(arr, sample_rate).map_err(Into::into)
         }
     }
@@ -121,7 +121,7 @@ impl DecodedAudio {
 
     /// Read samples in planar format as a flat `Vec<T>`.
     /// Channels are concatenated: [ch0_samples..., ch1_samples..., ...]
-    pub fn read_samples_planar<T>(&self) -> AudioIOResult<Vec<T>>
+    pub fn read_samples_planar<T>(&self) -> Result<Vec<T>>
     where
         T: StandardSample + 'static,
     {
@@ -136,12 +136,12 @@ impl DecodedAudio {
     }
 
     /// Read samples for a single channel.
-    pub fn read_channel_samples<T>(&self, channel: usize) -> AudioIOResult<Vec<T>>
+    pub fn read_channel_samples<T>(&self, channel: usize) -> Result<Vec<T>>
     where
         T: StandardSample + 'static,
     {
         let samples = self.channels.get(channel).ok_or_else(|| {
-            AudioIOError::corrupted_data_simple(
+            Error::corrupted_data_simple(
                 "Channel index out of bounds",
                 format!("Requested channel {}, have {}", channel, self.num_channels()),
             )
@@ -151,7 +151,7 @@ impl DecodedAudio {
     }
 
     /// Read all samples in interleaved format.
-    pub fn read_samples_interleaved<T>(&self) -> AudioIOResult<Vec<T>>
+    pub fn read_samples_interleaved<T>(&self) -> Result<Vec<T>>
     where
         T: StandardSample + 'static,
     {
@@ -169,7 +169,7 @@ impl DecodedAudio {
             .channels
             .iter()
             .map(|ch| self.convert_channel_samples::<T>(ch))
-            .collect::<AudioIOResult<_>>()?;
+            .collect::<Result<_>>()?;
 
         // Interleave
         for i in 0..samples_per_channel {
@@ -185,7 +185,7 @@ impl DecodedAudio {
     ///
     /// FLAC stores samples at their native bit depth, sign-extended in i32.
     /// Conversion follows the stream's bit depth, so the scaling is correct.
-    fn convert_channel_samples<T>(&self, samples: &[i32]) -> AudioIOResult<Vec<T>>
+    fn convert_channel_samples<T>(&self, samples: &[i32]) -> Result<Vec<T>>
     where
         T: StandardSample + 'static,
     {
@@ -216,7 +216,7 @@ impl DecodedAudio {
                 // 25-32 bit: use full i32
                 Ok(samples.iter().map(|&s| T::convert_from(s)).collect())
             },
-            _ => Err(AudioIOError::corrupted_data_simple(
+            _ => Err(Error::corrupted_data_simple(
                 "Invalid bits per sample",
                 format!("{} bits", self.bits_per_sample),
             )),

@@ -4,10 +4,51 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Changed (breaking)
+
+The 0.5 types: one description of a file (`AudioInfo`), container and codec as separate enums (`Format`, `Codec`), one error type with the same variants under every feature set, and one reader and one writer trait implemented by every streamed reader and writer.
+
+| 0.4 | 0.5 |
+|---|---|
+| `info(path) -> BaseAudioInfo` | `info(path) -> AudioInfo` |
+| `BaseAudioInfo::file_type` (`FileType`) | `AudioInfo::format` (`Format`) and `AudioInfo::codec` (`Codec`) |
+| `BaseAudioInfo::channels: u16` | `AudioInfo::channels: NonZeroU32`, as in `audio_samples` |
+| `BaseAudioInfo::total_samples` (all channels) | `AudioInfo::frames: Option<u64>` (per channel; `None` when the header leaves it out) |
+| `BaseAudioInfo::duration` | `AudioInfo::duration() -> Option<Duration>` |
+| `BaseAudioInfo::bits_per_sample: u16` | `AudioInfo::bits_per_sample: Option<u16>` (stored precision of PCM, float and lossless codecs) |
+| `BaseAudioInfo::sample_type: SampleType` | `AudioInfo::sample_type: ValidatedSampleType` |
+| `BaseAudioInfo::byte_rate`, `block_align`, `bytes_per_sample` | `AudioInfo::bitrate`; `WavDetails::block_align` in `AudioInfo::details` |
+| `AudioFileMetadata::specific_info() -> impl AudioInfoMarker` | `AudioInfo::details: FormatDetails` (`Wav`, `Flac`, `Aiff`, `Opus`) |
+| `AudioIOError::Io` | `Error::Io` |
+| `AudioIOError::CorruptedData { description, details, position }` | `Error::Malformed(Box<Malformed>)`: `format`, `offset`, `what`, `source` |
+| `AudioIOError::WavError(e)`, `FlacError(e)` | `Error::Malformed` or `Error::Unsupported`, with `e` as `source()` |
+| `AudioIOError::UnsupportedFormat(String)` | `Error::Unsupported(Box<Unsupported>)` |
+| `AudioIOError::MissingFeature(String)`, `missing_feature` | `Error::FeatureDisabled { format, feature }` |
+| `AudioIOError::SeekError(String)`; a read buffer of the wrong channel count or rate (was `AudioSamples(Parameter)`) | `Error::InvalidInput(Box<str>)` |
+| `AudioIOError::EndOfStream(String)` | `Error::Malformed` |
+| `AudioIOError::AudioSamples(e)` | `Error::Core(Box<e>)` |
+| `AudioStreamReader` and `AudioStreamRead` | `AudioReader`: `info()`, `position()`, `seek(frame)`, `read_into(buffer, frames)`, `remaining()` |
+| `current_frame()`, `seek_to_frame(usize)`, `read_frames_into` | `position() -> u64`, `seek(u64)`, `read_into` |
+| `total_frames()` of `usize::MAX` for an unknown length | `info().frames` of `None` |
+| `AudioStreamWriter` and `AudioStreamWrite` | `AudioWriter`: `write(audio)`, `frames_written() -> u64`, `flush()`, `finish(self) -> W` |
+| `finalize(&mut self)`, `is_finalized()` | `finish(self)`, which gives back the destination |
+| `AudioFileMetadata`, `AudioInfoMarker`, `SpecificAudioInfo`, `AudioFileWrite`, `SupportsSampleTypes` | `info(path)` and `AudioReader::info` |
+| `wav::ExtendedFormatInfo::try_new` was a `const fn` | an ordinary `fn` |
+
+The error is 24 bytes (it was about 80), so the `Result` of every streamed read is smaller; the payloads of the rarer variants are boxed. Errors raised inside a format's reader or writer name that format (`Error::format()`).
+
+The WAV and AIFF stream writers no longer print a warning in debug builds when dropped without being finalised. The FLAC stream writer still finishes the stream on drop.
+
+`.ogg` and `.oga` paths are written as Ogg Opus. They were refused.
+
 ### Added
+- `Format`, the container (`Wav`, `W64`, `Aiff`, `Caf`, `Au`, `Flac`, `Ogg`, `Mp3`, `Mp4`, `Adts`, `Matroska`, `WavPack`, `Sphere`, `Raw`), with `Format::detect` (from a file's first bytes), `from_extension`, `from_path`, `extension`, `name` and `FromStr` with a real error (`ParseFormatError`). `Codec` (`Pcm`, `Float`, `ALaw`, `MuLaw`, `ImaAdpcm`, `MsAdpcm`, `Flac`, `Opus`, `Vorbis`, `Mp3`, `Aac`, `Alac`, `WavPack`) with `name`, `is_lossless` and `FromStr`. Both are `#[non_exhaustive]`; formats named here that this build does not read give `Error::Unsupported` naming them. `FileType::to_format` and `From<Format> for FileType` convert.
+- `AudioInfo`: format, codec, sample rate, channels, channel layout, frames, sample type, bits per sample, bit rate and per-format `FormatDetails` (`WavDetails`, `FlacDetails`, `AiffDetails`, `OpusDetails`). Returned by `info` and by every reader's `AudioReader::info`, which agree.
+- `ChannelLayout`, a WAVE channel mask: the mask of a `WAVE_FORMAT_EXTENSIBLE` file, the default layouts the FLAC format and the WAVE specification define for 1 to 8 channels, and mono or stereo for AIFF and Opus.
+- `AudioReader`, implemented by `StreamedWavFile`, `StreamedFlacFile`, `StreamedAiffFile`, `StreamedOpusFile` and `StreamedAudioReader`; `AudioWriter`, implemented by `StreamedWavWriter`, `WavSink`, `StreamedFlacWriter`, `StreamedAiffWriter`, `StreamedOpusWriter` and `StreamedAudioWriter`.
+- `Error::malformed`, `unsupported`, `invalid_input` and `format`.
 - Ogg Opus (`.opus`) through the `ruopus` codec, behind the new `opus` feature. `read`, `write`, `info`, `open`, `peek_native_type`, `write_with`, `open_streamed_any`, `open_streamed_dyn`, `create_streamed` and `create_streamed_with` handle Opus. The new `opus` module has `OpusFile` (whole-file reads), `write_opus`, `StreamedOpusFile` (streamed reads with seeking) and `StreamedOpusWriter` (streamed writes to any `Write`, no `Seek` needed). `open_streamed_opus`, `open_streamed_opus_reader`, `create_streamed_opus` and `create_streamed_opus_writer` make them. `StreamedAudioReader` and `StreamedAudioWriter` have `Opus` variants. Opus files convert to the requested sample type. Writing takes mono or stereo audio at 8, 12, 16, 24 or 48 kHz, coded at that rate with no resampling (`opus::OPUS_INPUT_RATES`), through `write`, `write_opus`, `StreamedOpusWriter` and the `create_streamed*` functions. Any other rate is an error that names the accepted rates and says to resample first. Reads use the rate in the file header when it is 8, 12, 16, 24 or 48 kHz, so a file written at 16 kHz reads back at 16 kHz with exactly the frames written. A header with any other rate (other encoders often record 44.1 kHz, or 0 for unknown) reads at 48 kHz, the rate Opus defines. `opus::OpusReadOptions` picks the decode rate instead, through `OpusFile::open_with_read_options` and `from_bytes_with_options`, `StreamedOpusFile::with_options`, `open_streamed_opus_with_options` and `open_streamed_opus_reader_with_options`. `info`, lengths, and the streamed reader's `sample_rate`, positions and seeks all use the decode rate; `OpusFile::sample_rate` and `StreamedOpusFile::sample_rate` report it, and `OpusFileInfo::input_sample_rate` gives the rate in the header. `StreamedOpusWriter::flush` flushes the writer; flushing does not change the file.
 - `FileType::Opus`. `FileType::detect` and `from_magic_bytes` tell an Ogg Opus file from other Ogg files by its `OpusHead` packet, and `FileType::MAGIC_LEN` is now 36 bytes so that the packet is included.
-- `open_streamed_any` opens a WAV, FLAC or AIFF file for streaming and returns a `StreamedAudioReader`. The reader implements `AudioStreamReader`, `AudioStreamRead` and `AudioFileMetadata`, so one code path can seek in and read samples from any of the three formats. `open_streamed_dyn` returns the same reader as a `Box<dyn AudioStreamReader>`, which can seek but cannot read samples.
 - AIFF: `StreamedAiffWriter` writes an AIFF file (AIFF-C for floats) a block of frames at a time and fills in the header on `finalize`. `create_streamed_aiff` and `create_streamed_aiff_writer` make one, and `create_streamed` and `create_streamed_with` write AIFF through the new `StreamedAudioWriter::Aiff` variant. Its output is byte for byte the same as `write_aiff`.
 - WAV: the streamed writers can write LIST/INFO tags and cue points. `StreamedWavWriter::set_metadata` takes a `WavMetadata` at any point before `finalize`. `WavSink::with_metadata` takes one when the sink is made, and needs a known frame count. Both write the metadata after the audio and count it in the RIFF size, and their output is byte for byte the same as `write_with_metadata_to`. `WavMetadata` and `InfoMetadata` implement `PartialEq` and `Eq`.
 
@@ -32,7 +73,6 @@ All notable changes to this project will be documented in this file.
 - FLAC: `FlacFile::total_samples` counted one channel only; it counts every channel, as `base_info` does, so `samples_per_channel` is right for multi-channel files.
 - WAV: `WavFile::open` rejected files larger than 2 GiB.
 - `read_pyarray` reads AIFF files. It returned "Unsupported file format".
-- `open_streamed_dyn` opens AIFF files.
 - WAV and AIFF streamed readers lost part of a frame when the source returned fewer bytes than asked, as a `BufReader` does. A file could lose frames and have its channels swapped from there on. This affects `read_frames_into`, `samples()`, `frames()` and `windows()`, with and without `Seek`.
 - WAV, AIFF and FLAC streamed readers open and read sources that return a few bytes at a time, and retry interrupted reads.
 - After a failed read or seek, the streamed readers' position matches the next frame read. WAV and AIFF `read_frames_into` can be repeated without losing data.

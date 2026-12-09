@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::types::FileType;
+use crate::format::Format;
 
 /// Bytes read from the start of a file before its format is known: enough for the format
 /// signature and for nearly every WAV, AIFF or FLAC header, which then needs no second read.
@@ -57,11 +57,8 @@ impl<'p> Source<'p> {
 
     /// The format of the file: from its first bytes, or from the extension when they match no
     /// known signature.
-    pub(crate) fn format(&self) -> FileType {
-        match FileType::from_magic_bytes(self.head()) {
-            FileType::Unknown => FileType::from_path(self.path),
-            known => known,
-        }
+    pub(crate) fn format(&self) -> Option<Format> {
+        Format::detect(self.head()).or_else(|| Format::from_path(self.path))
     }
 
     /// The file's length in bytes.
@@ -84,7 +81,7 @@ impl<'p> Source<'p> {
 /// Opens `path` and reads its first bytes. Returns the format with the open file, or, when the
 /// file cannot be opened or read, the format the extension names with the error, so that a call
 /// for a format that is not supported reports that before any I/O error.
-pub(crate) fn open(path: &Path) -> (FileType, io::Result<Source<'_>>) {
+pub(crate) fn open(path: &Path) -> (Option<Format>, io::Result<Source<'_>>) {
     let opened = File::open(path).and_then(|file| {
         let mut head = [0u8; HEAD_LEN];
         let head_len = read_full_at(&file, 0, &mut head)?;
@@ -97,7 +94,7 @@ pub(crate) fn open(path: &Path) -> (FileType, io::Result<Source<'_>>) {
     });
     match opened {
         Ok(source) => (source.format(), Ok(source)),
-        Err(e) => (FileType::from_path(path), Err(e)),
+        Err(e) => (Format::from_path(path), Err(e)),
     }
 }
 
@@ -203,28 +200,28 @@ impl Seek for PrefixedReader<'_> {
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) trait Backend {
     /// The file's format information, from its header.
-    fn info(src: Source<'_>) -> crate::AudioIOResult<crate::BaseAudioInfo>;
+    fn info(src: Source<'_>) -> crate::Result<crate::AudioInfo>;
 
     /// The sample type reads produce without conversion, with as little reading as possible.
-    fn native_type(src: Source<'_>) -> crate::AudioIOResult<crate::ValidatedSampleType>;
+    fn native_type(src: Source<'_>) -> crate::Result<crate::ValidatedSampleType>;
 
     /// The whole file as samples of type `T`.
-    fn read<T>(src: Source<'_>) -> crate::AudioIOResult<audio_samples::AudioSamples<'static, T>>
+    fn read<T>(src: Source<'_>) -> crate::Result<audio_samples::AudioSamples<'static, T>>
     where
         T: audio_samples::traits::StandardSample + 'static;
 
     /// The file as a whole-file trait object.
-    fn open_file(src: Source<'_>) -> crate::AudioIOResult<Box<dyn crate::AudioFile>>;
+    fn open_file(src: Source<'_>) -> crate::Result<Box<dyn crate::AudioFile>>;
 
     /// A streamed reader over the file, buffered as the format reads best.
-    fn open_stream(src: Source<'_>) -> crate::AudioIOResult<crate::StreamedAudioReader<io::BufReader<File>>>;
+    fn open_stream(src: Source<'_>) -> crate::Result<crate::StreamedAudioReader<io::BufReader<File>>>;
 
     /// Write `audio` as a whole file into `file`, opened for overwriting.
     fn write_file<T>(
         file: &mut File,
         audio: &audio_samples::AudioSamples<'_, T>,
         opts: crate::WriteOptions,
-    ) -> crate::AudioIOResult<()>
+    ) -> crate::Result<()>
     where
         T: audio_samples::traits::StandardSample + 'static;
 
@@ -234,7 +231,7 @@ pub(crate) trait Backend {
         file: &mut File,
         audio: &audio_samples::AudioSamples<'_, T>,
         opts: crate::WriteOptions,
-    ) -> crate::AudioIOResult<()>
+    ) -> crate::Result<()>
     where
         T: audio_samples::traits::StandardSample
             + audio_samples::ConvertTo<U>
@@ -252,7 +249,7 @@ pub(crate) trait Backend {
         writer: W,
         audio: &audio_samples::AudioSamples<'_, T>,
         opts: crate::WriteOptions,
-    ) -> crate::AudioIOResult<()>
+    ) -> crate::Result<()>
     where
         T: audio_samples::traits::StandardSample + 'static,
         W: io::Write;
@@ -263,7 +260,7 @@ pub(crate) trait Backend {
         writer: W,
         channels: u16,
         sample_rate: u32,
-    ) -> crate::AudioIOResult<crate::StreamedAudioWriter<W>>
+    ) -> crate::Result<crate::StreamedAudioWriter<W>>
     where
         T: audio_samples::traits::StandardSample + 'static,
         W: crate::WriteSeek;
@@ -273,47 +270,56 @@ pub(crate) trait Backend {
     #[cfg(feature = "numpy")]
     fn read_interleaved<T>(
         src: Source<'_>,
-    ) -> crate::AudioIOResult<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
+    ) -> crate::Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
     where
         T: audio_samples::traits::StandardSample + 'static;
 }
 
-/// `dispatch!(format, B => body, other => fallback)` runs `body` with `B` naming the backend type
-/// of `format`, or `fallback` with `other` bound to a format no backend handles. A format whose
-/// feature is off returns [`AudioIOError::missing_feature`](crate::AudioIOError::missing_feature).
+/// `dispatch!(format, B => body)` runs `body` with `B` naming the backend type of `format`, an
+/// `Option<Format>`. A format whose feature is off returns [`Error::FeatureDisabled`]; a format no
+/// backend handles, or none, returns [`Error::Unsupported`].
+///
+/// [`Error::FeatureDisabled`]: crate::Error::FeatureDisabled
+/// [`Error::Unsupported`]: crate::Error::Unsupported
 ///
 /// The list below is the registry: a new format is one line here plus its module.
 macro_rules! dispatch {
-    ($format:expr, $B:ident => $body:expr, $other:ident => $fallback:expr $(,)?) => {
-        $crate::registry::dispatch!(@arms ($format) ($B) ($body) ($other) ($fallback)
-            ["wav", WAV, $crate::wav::backend::WavBackend]
-            ["flac", FLAC, $crate::flac::backend::FlacBackend]
-            ["aiff", AIFF, $crate::aiff::backend::AiffBackend]
-            ["opus", Opus, $crate::opus::backend::OpusBackend]
+    ($format:expr, $B:ident => $body:expr $(,)?) => {
+        $crate::registry::dispatch!(@arms ($format) ($B) ($body)
+            ["wav", Wav, $crate::wav::backend::WavBackend]
+            ["flac", Flac, $crate::flac::backend::FlacBackend]
+            ["aiff", Aiff, $crate::aiff::backend::AiffBackend]
+            ["opus", Ogg, $crate::opus::backend::OpusBackend]
         )
     };
-    (@arms ($format:expr) ($B:ident) ($body:expr) ($other:ident) ($fallback:expr)
+    (@arms ($format:expr) ($B:ident) ($body:expr)
         $([$feature:literal, $variant:ident, $backend:path])*) => {
         match $format {
             $(
                 #[cfg(feature = $feature)]
-                $crate::types::FileType::$variant => {
+                Some($crate::format::Format::$variant) => {
                     #[allow(dead_code)]
                     type $B = $backend;
-                    $body
+                    // Errors from inside the backend name its format.
+                    ($body).map_err(|e: $crate::error::Error| e.in_format($crate::format::Format::$variant))
                 },
                 #[cfg(not(feature = $feature))]
-                $crate::types::FileType::$variant => Err($crate::error::AudioIOError::missing_feature(concat!(
-                    "the '",
-                    $feature,
-                    "' feature must be enabled for ",
-                    stringify!($variant),
-                    " files"
-                ))),
+                Some($crate::format::Format::$variant) => Err($crate::error::Error::FeatureDisabled {
+                    format: $crate::format::Format::$variant,
+                    feature: $feature,
+                }),
             )*
-            $other => $fallback,
+            other => Err($crate::registry::not_supported(other)),
         }
     };
+}
+
+/// The error for a format no backend reads or writes, or for a file whose format is unknown.
+pub(crate) fn not_supported(format: Option<Format>) -> crate::Error {
+    match format {
+        Some(format) => crate::Error::unsupported(Some(format), format!("{format} files are not supported")),
+        None => crate::Error::unsupported(None, "the file's format is not recognised"),
+    }
 }
 
 pub(crate) use dispatch;
@@ -341,7 +347,7 @@ mod tests {
     #[test]
     fn open_reports_extension_format_for_missing_file() {
         let (format, src) = open(Path::new("/nonexistent/dir/audio.flac"));
-        assert_eq!(format, FileType::FLAC);
+        assert_eq!(format, Some(Format::Flac));
         assert!(src.is_err());
     }
 
@@ -351,7 +357,7 @@ mod tests {
         std::fs::write(&path, b"fLaC\0\0\0\x22rest").unwrap();
         let (format, src) = open(&path);
         let mut src = src.unwrap();
-        assert_eq!(format, FileType::FLAC);
+        assert_eq!(format, Some(Format::Flac));
         assert_eq!(src.head(), b"fLaC\0\0\0\x22rest");
         assert_eq!(src.file.stream_position().unwrap(), 0);
         std::fs::remove_file(&path).ok();

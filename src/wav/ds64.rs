@@ -18,7 +18,7 @@
 //! Any other chunk whose 32-bit size field is `0xFFFFFFFF` finds its true size
 //! in the table.
 
-use crate::error::{AudioIOError, AudioIOResult, bytes_at};
+use crate::error::{Error, Result, bytes_at};
 use crate::wav::chunks::ChunkID;
 
 /// Size fields of an RF64/BW64 `ds64` chunk.
@@ -43,9 +43,9 @@ impl Ds64 {
     /// Tolerates a truncated table (entries that run past `body` are dropped),
     /// matching the reader's general policy of accepting files that real-world
     /// encoders produce.
-    pub fn from_bytes(body: &[u8]) -> AudioIOResult<Self> {
+    pub fn from_bytes(body: &[u8]) -> Result<Self> {
         if body.len() < DS64_MIN_BODY_LEN {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "ds64 chunk too small",
                 format!("Need at least {DS64_MIN_BODY_LEN} bytes, found {}", body.len()),
             ));

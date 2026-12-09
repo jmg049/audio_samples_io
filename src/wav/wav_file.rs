@@ -20,8 +20,8 @@ use non_empty_slice::NonEmptyVec;
 
 use crate::{
     MAX_MMAP_SIZE,
-    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
-    traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioFileWrite, AudioInfoMarker},
+    error::{Error, Result, ErrorPosition, bytes_at},
+    traits::{AudioFile, AudioFileRead},
     types::{
         AudioDataSource, BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType, WriteOptions, channel_frame_view,
     },
@@ -68,8 +68,6 @@ impl Display for WavFileInfo {
         Ok(())
     }
 }
-
-impl AudioInfoMarker for WavFileInfo {}
 
 /// High-level WAV file representation
 #[derive(Debug)]
@@ -134,11 +132,11 @@ impl<'a> WavFile<'a> {
     /// Parse the FACT chunk, if present.
     ///
     /// Returns `None` when the file does not contain a FACT chunk.
-    pub fn fact(&self) -> AudioIOResult<Option<FactChunk<'_>>> {
+    pub fn fact(&self) -> Result<Option<FactChunk<'_>>> {
         self.chunks
             .iter()
             .find(|c| c.id == FACT_CHUNK)
-            .map(|desc| FactChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
+            .map(|desc| FactChunk::from_bytes(self.chunk_body(desc)).map_err(Error::from))
             .transpose()
     }
 
@@ -146,44 +144,44 @@ impl<'a> WavFile<'a> {
     ///
     /// Returns `None` when the file does not contain a LIST chunk.
     /// Call [`ListChunk::info_metadata`] on the result to access INFO tags.
-    pub fn list(&self) -> AudioIOResult<Option<ListChunk<'_>>> {
+    pub fn list(&self) -> Result<Option<ListChunk<'_>>> {
         self.chunks
             .iter()
             .find(|c| c.id == LIST_CHUNK)
-            .map(|desc| ListChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
+            .map(|desc| ListChunk::from_bytes(self.chunk_body(desc)).map_err(Error::from))
             .transpose()
     }
 
     /// Parse the CUE chunk, if present.
     ///
     /// Returns `None` when the file does not contain a CUE chunk.
-    pub fn cue(&self) -> AudioIOResult<Option<CueChunk<'_>>> {
+    pub fn cue(&self) -> Result<Option<CueChunk<'_>>> {
         self.chunks
             .iter()
             .find(|c| c.id == CUE_CHUNK)
-            .map(|desc| CueChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
+            .map(|desc| CueChunk::from_bytes(self.chunk_body(desc)).map_err(Error::from))
             .transpose()
     }
 
     /// Parse the SMPL chunk, if present.
     ///
     /// Returns `None` when the file does not contain a SMPL chunk.
-    pub fn smpl(&self) -> AudioIOResult<Option<SmplChunk<'_>>> {
+    pub fn smpl(&self) -> Result<Option<SmplChunk<'_>>> {
         self.chunks
             .iter()
             .find(|c| c.id == SMPL_CHUNK)
-            .map(|desc| SmplChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
+            .map(|desc| SmplChunk::from_bytes(self.chunk_body(desc)).map_err(Error::from))
             .transpose()
     }
 
     /// Parse the BEXT chunk, if present.
     ///
     /// Returns `None` when the file does not contain a BEXT chunk.
-    pub fn bext(&self) -> AudioIOResult<Option<BextChunk<'_>>> {
+    pub fn bext(&self) -> Result<Option<BextChunk<'_>>> {
         self.chunks
             .iter()
             .find(|c| c.id == BEXT_CHUNK)
-            .map(|desc| BextChunk::from_bytes(self.chunk_body(desc)).map_err(AudioIOError::WavError))
+            .map(|desc| BextChunk::from_bytes(self.chunk_body(desc)).map_err(Error::from))
             .transpose()
     }
 
@@ -204,23 +202,33 @@ impl<'a> WavFile<'a> {
     }
 }
 
-impl<'a> AudioFileMetadata for WavFile<'a> {
-    fn open_metadata<P: AsRef<Path>>(path: P) -> AudioIOResult<Self>
-    where
-        Self: Sized,
-    {
-        // For metadata-only operations, we can use the same implementation as regular open
-        // but with memory mapping enabled by default for efficiency
-        Self::open_with_options(path, OpenOptions::default())
+impl<'a> WavFile<'a> {
+    /// The WAV-specific header information: the chunks in the file, the encoding, the `fact`
+    /// frame count and the `LIST`/`INFO` tags.
+    pub fn specific_info(&self) -> WavFileInfo {
+        let fact_num_samples = self.fact().ok().flatten().map(|f| f.num_samples());
+        let info_metadata = self
+            .list()
+            .ok()
+            .flatten()
+            .and_then(|l| l.info_metadata())
+            .and_then(|r| r.ok());
+        WavFileInfo {
+            available_chunks: self.chunks.iter().map(|c| c.id).collect(),
+            encoding: self.fmt_chunk().format_code(),
+            fact_num_samples,
+            info_metadata,
+        }
     }
 
-    fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
+    #[cfg(feature = "numpy")]
+    pub(crate) fn base_info(&self) -> Result<BaseAudioInfo> {
         let fmt_chunk = self.fmt_chunk();
         let (_, channels, sample_rate, byte_rate, block_align, bits_per_sample) = fmt_chunk.fmt_chunk();
         let sample_rate = match NonZeroU32::new(sample_rate) {
             Some(sr) => sr,
             None => {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "Invalid sample rate in FMT chunk",
                     "Sample rate cannot be zero",
                 ));
@@ -253,52 +261,19 @@ impl<'a> AudioFileMetadata for WavFile<'a> {
         ))
     }
 
-    #[allow(refining_impl_trait)]
-    fn specific_info(&self) -> WavFileInfo {
-        let fact_num_samples = self.fact().ok().flatten().map(|f| f.num_samples());
-        let info_metadata = self
-            .list()
-            .ok()
-            .flatten()
-            .and_then(|l| l.info_metadata())
-            .and_then(|r| r.ok());
-        WavFileInfo {
-            available_chunks: self.chunks.iter().map(|c| c.id).collect(),
-            encoding: self.fmt_chunk().format_code(),
-            fact_num_samples,
-            info_metadata,
-        }
-    }
-
-    fn file_type(&self) -> FileType {
-        FileType::WAV
-    }
-
-    fn file_path(&self) -> &Path {
-        self.file_path.as_path()
-    }
-
-    fn total_samples(&self) -> usize {
-        self.total_samples
-    }
-
-    fn duration(&self) -> AudioIOResult<Duration> {
-        let base_info = self.base_info()?;
-        Ok(base_info.duration)
-    }
-
-    fn sample_type(&self) -> ValidatedSampleType {
+    #[cfg(feature = "numpy")]
+    pub(crate) fn sample_type(&self) -> ValidatedSampleType {
         self.sample_type
     }
 
-    fn num_channels(&self) -> u16 {
+    pub(crate) fn num_channels(&self) -> u16 {
         self.fmt_chunk().channels()
     }
 }
 
 impl<'a> AudioFile for WavFile<'a> {
     #[deny(clippy::indexing_slicing)]
-    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> AudioIOResult<Self>
+    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> Result<Self>
     where
         Self: Sized,
     {
@@ -315,7 +290,7 @@ impl<'a> AudioFile for WavFile<'a> {
 impl<'a> WavFile<'a> {
     /// Parse an open WAV file, mapped or read into memory as `options` say.
     #[deny(clippy::indexing_slicing)]
-    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> AudioIOResult<Self> {
+    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> Result<Self> {
         let file_size = file.metadata()?.len();
 
         let use_mmap = options.use_memory_map && file_size <= MAX_MMAP_SIZE;
@@ -339,7 +314,7 @@ impl<'a> WavFile<'a> {
         let bytes = audio_data_source.as_bytes();
 
         if bytes.len() < 12 {
-            return Err(AudioIOError::corrupted_data(
+            return Err(Error::corrupted_data(
                 "File too small to be a valid WAV file",
                 format!("File size: {}", audio_data_source.len()),
                 ErrorPosition::new(0).with_description("start of file"),
@@ -355,7 +330,7 @@ impl<'a> WavFile<'a> {
         let is_rf64 = riff == RF64_CHUNK || riff == BW64_CHUNK;
 
         if riff != RIFF_CHUNK && !is_rf64 {
-            return Err(AudioIOError::corrupted_data(
+            return Err(Error::corrupted_data(
                 "Data does not start with RIFF header",
                 format!("Found: {riff:?}"),
                 ErrorPosition::new(0).with_description("RIFF/RF64/BW64 header at file start"),
@@ -367,7 +342,7 @@ impl<'a> WavFile<'a> {
         let wave = ChunkID::new(&bytes_at(bytes, 8, "WAVE identifier")?);
 
         if wave != WAVE_CHUNK {
-            return Err(AudioIOError::corrupted_data(
+            return Err(Error::corrupted_data(
                 "Data does not contain WAVE identifier after RIFF header",
                 format!("Found: {wave:?}"),
                 ErrorPosition::new(8).with_description("WAVE identifier after RIFF header"),
@@ -377,7 +352,7 @@ impl<'a> WavFile<'a> {
         // RF64/BW64: the mandatory ds64 chunk is the first chunk after WAVE.
         let ds64 = if is_rf64 {
             if bytes.len() < 20 || ChunkID::new(&bytes_at(bytes, 12, "ds64 chunk id")?) != DS64_CHUNK {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "RF64/BW64 file is missing the mandatory ds64 chunk",
                     "The first chunk after WAVE must be ds64",
                     ErrorPosition::new(12).with_description("ds64 chunk header"),
@@ -467,14 +442,14 @@ impl<'a> WavFile<'a> {
                 let end = start + fmt_chunk.logical_size; // exclude padding if any
                 // The chunk walk clamped every chunk to the bytes present.
                 let fmt_bytes = bytes.get(start..end).unwrap_or_default();
-                let fmt_chunk = FmtChunk::from_bytes_validated(fmt_bytes).map_err(AudioIOError::WavError)?;
+                let fmt_chunk = FmtChunk::from_bytes_validated(fmt_bytes).map_err(Error::from)?;
                 let sample_type = fmt_chunk.actual_sample_type()?;
                 let companding = fmt_chunk.companding();
                 let is_adpcm = fmt_chunk.format_code().is_adpcm();
                 (start..end, sample_type, companding, is_adpcm)
             },
             None => {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "FMT chunk not found in WAV file",
                     format!("Found chunks: {:?}", chunks.iter().map(|c| c.id).collect::<Vec<_>>()),
                     ErrorPosition::new(12).with_description("chunk data section"),
@@ -489,7 +464,7 @@ impl<'a> WavFile<'a> {
                 start..end
             },
             None => {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "DATA chunk not found in WAV file",
                     format!("Found chunks: {:?}", chunks.iter().map(|c| c.id).collect::<Vec<_>>()),
                     ErrorPosition::new(12).with_description("chunk data section"),
@@ -534,8 +509,8 @@ impl<'a> WavFile<'a> {
 /// header fits in the first 8 KiB read by the `BufReader`, so this triggers at most one read
 /// syscall regardless of file size.
 #[inline]
-pub fn parse_wav_header_streaming<R: Read + Seek>(reader: &mut R) -> AudioIOResult<(BaseAudioInfo, u64)> {
-    parse_wav_header_encoded(reader).map(|(info, offset, _)| (info, offset))
+pub fn parse_wav_header_streaming<R: Read + Seek>(reader: &mut R) -> Result<(BaseAudioInfo, u64)> {
+    parse_wav_header_encoded(reader).map(|h| (h.base, h.offset))
 }
 
 /// How the samples of a WAV `data` chunk are stored on disk.
@@ -554,21 +529,21 @@ pub(crate) enum WavEncoding {
 #[deny(clippy::indexing_slicing)]
 pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
     reader: &mut R,
-) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
+) -> Result<WavHeader> {
     use crate::wav::chunks::RIFF_CHUNK;
 
     // ---- RIFF + WAVE header (12 bytes) ----
     let mut buf12 = [0u8; 12];
-    reader.read_exact(&mut buf12).map_err(AudioIOError::from)?;
+    reader.read_exact(&mut buf12).map_err(Error::from)?;
     let is_rf64 = &buf12[0..4] == b"RF64" || &buf12[0..4] == b"BW64";
     if &buf12[0..4] != RIFF_CHUNK.as_bytes() && !is_rf64 {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "Not a RIFF file",
             "First 4 bytes are not 'RIFF', 'RF64', or 'BW64'",
         ));
     }
     if &buf12[8..12] != b"WAVE" {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "Not a WAV file",
             "Bytes 8-12 are not 'WAVE'",
         ));
@@ -588,7 +563,7 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
     loop {
         match reader.read_exact(&mut chunk_hdr) {
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(AudioIOError::from(e)),
+            Err(e) => return Err(Error::from(e)),
             Ok(_) => {},
         }
         let id = &chunk_hdr[0..4];
@@ -598,7 +573,7 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
 
         if id == b"fmt " {
             if size < 16 {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "Invalid fmt chunk size",
                     format!("Expected at least 16, got {size}"),
                 ));
@@ -608,15 +583,15 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
             let read = (&mut *reader)
                 .take(size as u64)
                 .read_to_end(&mut fmt_buf)
-                .map_err(AudioIOError::from)?;
+                .map_err(Error::from)?;
             if read < size {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "Truncated fmt chunk",
                     format!("Expected {size} bytes, found {read}"),
                 ));
             }
             if size & 1 != 0 {
-                reader.read_exact(&mut [0u8; 1]).map_err(AudioIOError::from)?;
+                reader.read_exact(&mut [0u8; 1]).map_err(Error::from)?;
             }
             have_fmt = true;
         } else if is_rf64 && id == b"ds64" {
@@ -624,22 +599,22 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
             // and skip the chunk-size table that may follow it.
             let mut ds64_buf = [0u8; crate::wav::ds64::DS64_MIN_BODY_LEN];
             if size < ds64_buf.len() {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "ds64 chunk too small",
                     format!("Expected at least {} bytes, got {size}", ds64_buf.len()),
                 ));
             }
-            reader.read_exact(&mut ds64_buf).map_err(AudioIOError::from)?;
+            reader.read_exact(&mut ds64_buf).map_err(Error::from)?;
             ds64_data_size = Some(u64::from_le_bytes(bytes_at(&ds64_buf, 8, "ds64 data size")?));
             let remaining = padded - ds64_buf.len();
             reader
                 .seek(SeekFrom::Current(remaining as i64))
-                .map_err(AudioIOError::from)?;
+                .map_err(Error::from)?;
         } else if id == b"data" {
             // Current stream position is now at the first byte of audio data.
-            let offset = reader.stream_position().map_err(AudioIOError::from)?;
+            let offset = reader.stream_position().map_err(Error::from)?;
             if is_rf64 && ds64_data_size.is_none() {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "RF64 file without a ds64 chunk",
                     "The data chunk's size cannot be known",
                 ));
@@ -652,11 +627,11 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
             // Streaming encoders write a placeholder data size (often 0xFFFFFFFF) when the final
             // length is unknown. Clamp the declared size to the bytes actually present so the
             // reported sample count stays accurate instead of astronomically large.
-            let stream_end = reader.seek(SeekFrom::End(0)).map_err(AudioIOError::from)?;
+            let stream_end = reader.seek(SeekFrom::End(0)).map_err(Error::from)?;
             let avail = stream_end.saturating_sub(offset) as usize;
             // Restore the documented contract: the reader is left positioned at the first
             // byte of audio data, so callers can read the payload without seeking.
-            reader.seek(SeekFrom::Start(offset)).map_err(AudioIOError::from)?;
+            reader.seek(SeekFrom::Start(offset)).map_err(Error::from)?;
             data_byte_offset = Some(offset);
             data_byte_count = Some(size.min(avail));
             break; // we have everything we need
@@ -664,33 +639,33 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
             // Skip this chunk (including any padding byte).
             reader
                 .seek(SeekFrom::Current(padded as i64))
-                .map_err(AudioIOError::from)?;
+                .map_err(Error::from)?;
         }
     }
 
     if !have_fmt {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "No fmt chunk found",
             "WAV file must contain a fmt  chunk before data",
         ));
     }
     let data_byte_offset = data_byte_offset
-        .ok_or_else(|| AudioIOError::corrupted_data_simple("No data chunk found", "WAV file has no data chunk"))?;
+        .ok_or_else(|| Error::corrupted_data_simple("No data chunk found", "WAV file has no data chunk"))?;
 
     let data_byte_count = data_byte_count.ok_or_else(|| {
-        AudioIOError::corrupted_data_simple(
+        Error::corrupted_data_simple(
             "Data chunk size missing",
             "Could not determine size of audio data from data chunk header",
         )
     })?;
 
     // ---- parse fmt bytes ----
-    let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_buf).map_err(AudioIOError::WavError)?;
-    let sample_type: ValidatedSampleType = fmt_chunk.actual_sample_type().map_err(AudioIOError::WavError)?;
+    let fmt_chunk = FmtChunk::from_bytes_validated(&fmt_buf).map_err(Error::from)?;
+    let sample_type: ValidatedSampleType = fmt_chunk.actual_sample_type().map_err(Error::from)?;
 
     let (_, channels, sample_rate, byte_rate, block_align, bits_per_sample) = fmt_chunk.fmt_chunk();
     let sample_rate = NonZeroU32::new(sample_rate)
-        .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "Sample rate cannot be zero"))?;
+        .ok_or_else(|| Error::corrupted_data_simple("Invalid sample rate", "Sample rate cannot be zero"))?;
 
     let encoding = if fmt_chunk.format_code().is_adpcm() {
         WavEncoding::Adpcm
@@ -725,13 +700,31 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
         FileType::WAV,
         sample_type.into(),
     );
+    let audio_info = fmt_chunk.audio_info(sample_type, Some(total_frames as u64), is_rf64)?;
 
-    Ok((info, data_byte_offset, encoding))
+    Ok(WavHeader {
+        base: info,
+        offset: data_byte_offset,
+        encoding,
+        info: audio_info,
+    })
+}
+
+/// What [`parse_wav_header_encoded`] finds in a WAV header.
+pub(crate) struct WavHeader {
+    /// The header as [`BaseAudioInfo`].
+    pub(crate) base: BaseAudioInfo,
+    /// Where the samples start.
+    pub(crate) offset: u64,
+    /// How the samples are stored.
+    pub(crate) encoding: WavEncoding,
+    /// The header as [`AudioInfo`](crate::AudioInfo).
+    pub(crate) info: crate::AudioInfo,
 }
 
 impl<'a> AudioFileRead<'a> for WavFile<'a> {
     /// Reads all samples from the audio file
-    fn read<T>(&'a self) -> AudioIOResult<AudioSamples<'a, T>>
+    fn read<T>(&'a self) -> Result<AudioSamples<'a, T>>
     where
         T: StandardSample + 'static,
     {
@@ -768,7 +761,7 @@ impl<'a> AudioFileRead<'a> for WavFile<'a> {
         }
     }
 
-    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> AudioIOResult<()>
+    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> Result<()>
     where
         T: StandardSample + 'static,
     {
@@ -805,7 +798,7 @@ fn build_samples_from_interleaved_vec<'a, T>(
     interleaved_data: NonEmptyVec<T>,
     num_channels: NonZeroU32,
     sample_rate: NonZeroU32,
-) -> AudioIOResult<AudioSamples<'a, T>>
+) -> Result<AudioSamples<'a, T>>
 where
     T: StandardSample + 'static,
 {
@@ -818,7 +811,7 @@ where
         let frames = total_samples.get() / num_channels.get() as usize;
 
         if frames == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "No frames in audio data",
                 format!("total_samples={total_samples}, channels={num_channels}"),
             ));
@@ -832,13 +825,13 @@ where
             (num_channels.get() as usize, frames).f(),
             interleaved_data.into_vec(), // moved, not copied
         )
-        .map_err(|e| AudioIOError::corrupted_data_simple("Array shape error", e.to_string()))?;
+        .map_err(|e| Error::corrupted_data_simple("Array shape error", e.to_string()))?;
 
         AudioSamples::new_multi_channel(arr, sample_rate).map_err(Into::into)
     }
 }
 
-fn read_into_typed_internal<'a, S, T>(data_chunk: &DataChunk<'a>, audio: &mut AudioSamples<'a, T>) -> AudioIOResult<()>
+fn read_into_typed_internal<'a, S, T>(data_chunk: &DataChunk<'a>, audio: &mut AudioSamples<'a, T>) -> Result<()>
 where
     S: StandardSample + 'static,
     T: StandardSample + ConvertFrom<S> + 'static,
@@ -856,7 +849,7 @@ where
     let converted = data_chunk.read_samples::<S, T>()?;
 
     if converted.len() != audio.total_samples() {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "Sample count mismatch",
             format!(
                 "Converted sample count {} does not match target audio sample count {}",
@@ -873,7 +866,7 @@ fn read_typed_internal<'a, S, T>(
     data_chunk: &DataChunk<'a>,
     num_channels: NonZeroU32,
     sample_rate: NonZeroU32,
-) -> AudioIOResult<AudioSamples<'a, T>>
+) -> Result<AudioSamples<'a, T>>
 where
     S: StandardSample + 'static,
     T: StandardSample + ConvertFrom<S> + 'static,
@@ -900,7 +893,7 @@ fn read_companded<'a, T>(
     companding: Companding,
     num_channels: NonZeroU32,
     sample_rate: NonZeroU32,
-) -> AudioIOResult<AudioSamples<'a, T>>
+) -> Result<AudioSamples<'a, T>>
 where
     T: StandardSample + ConvertFrom<i16> + 'static,
 {
@@ -913,7 +906,7 @@ fn read_companded_into<'a, T>(
     data_chunk: &DataChunk<'a>,
     companding: Companding,
     audio: &mut AudioSamples<'a, T>,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + ConvertFrom<i16> + 'static,
 {
@@ -921,7 +914,7 @@ where
     let decoded = decode_companded::<T>(data_chunk, companding, num_channels)?;
 
     if decoded.len() != audio.total_samples() {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "Sample count mismatch",
             format!(
                 "Decoded sample count {} does not match target audio sample count {}",
@@ -939,7 +932,7 @@ fn decode_companded<T>(
     data_chunk: &DataChunk<'_>,
     companding: Companding,
     num_channels: NonZeroU32,
-) -> AudioIOResult<NonEmptyVec<T>>
+) -> Result<NonEmptyVec<T>>
 where
     T: StandardSample + ConvertFrom<i16> + 'static,
 {
@@ -948,7 +941,7 @@ where
     // Companded data is one byte per sample; keep only whole frames.
     let usable = (bytes.len() / channels) * channels;
     if usable == 0 {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "No frames in companded audio data",
             format!("{} bytes, {channels} channels", bytes.len()),
         ));
@@ -967,7 +960,7 @@ fn read_adpcm<'a, T>(
     data_chunk: &DataChunk<'a>,
     num_channels: NonZeroU32,
     sample_rate: NonZeroU32,
-) -> AudioIOResult<AudioSamples<'a, T>>
+) -> Result<AudioSamples<'a, T>>
 where
     T: StandardSample + ConvertFrom<i16> + 'static,
 {
@@ -980,7 +973,7 @@ fn read_adpcm_into<'a, T>(
     fmt_chunk: &FmtChunk<'_>,
     data_chunk: &DataChunk<'a>,
     audio: &mut AudioSamples<'a, T>,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + ConvertFrom<i16> + 'static,
 {
@@ -988,7 +981,7 @@ where
     let decoded = decode_adpcm::<T>(fmt_chunk, data_chunk)?;
 
     if decoded.len() != audio.total_samples() {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "Sample count mismatch",
             format!(
                 "Decoded ADPCM sample count {} does not match target audio sample count {}",
@@ -1002,13 +995,13 @@ where
 }
 
 /// Shared ADPCM expansion: decode blocks to 16-bit linear PCM, then convert to `T`.
-fn decode_adpcm<T>(fmt_chunk: &FmtChunk<'_>, data_chunk: &DataChunk<'_>) -> AudioIOResult<NonEmptyVec<T>>
+fn decode_adpcm<T>(fmt_chunk: &FmtChunk<'_>, data_chunk: &DataChunk<'_>) -> Result<NonEmptyVec<T>>
 where
     T: StandardSample + ConvertFrom<i16> + 'static,
 {
     let decoded_i16 = crate::wav::adpcm::decode(fmt_chunk, data_chunk.as_bytes())?;
     if decoded_i16.is_empty() {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "No samples decoded from ADPCM data",
             format!("{} data bytes", data_chunk.len()),
         ));
@@ -1041,14 +1034,14 @@ where
 }
 
 /// Write 16-byte base FMT chunk
-fn write_base_fmt<T, W>(writer: &mut W, channels: u16, sample_rate: u32) -> AudioIOResult<()>
+fn write_base_fmt<T, W>(writer: &mut W, channels: u16, sample_rate: u32) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
 {
     let sample_type = get_sample_type::<T>();
     let format_code =
-        sample_type_to_format(sample_type).ok_or(AudioIOError::WavError(WavError::UnsupportedSampleType))?;
+        sample_type_to_format(sample_type).ok_or(Error::from(WavError::UnsupportedSampleType))?;
     let bits_per_sample = T::BITS as u16;
     let bytes_per_sample = T::BYTES as u16;
     let (block_align, byte_rate) =
@@ -1082,14 +1075,14 @@ where
 }
 
 /// Write 40-byte extensible FMT chunk
-fn write_extensible_fmt<T, W>(writer: &mut W, channels: u16, sample_rate: u32) -> AudioIOResult<()>
+fn write_extensible_fmt<T, W>(writer: &mut W, channels: u16, sample_rate: u32) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
 {
     let sample_type = get_sample_type::<T>();
     let format_code =
-        sample_type_to_format(sample_type).ok_or(AudioIOError::WavError(WavError::UnsupportedSampleType))?;
+        sample_type_to_format(sample_type).ok_or(Error::from(WavError::UnsupportedSampleType))?;
     let bits_per_sample = T::BITS as u16;
     let bytes_per_sample = T::BYTES as u16;
     let (block_align, byte_rate) =
@@ -1160,7 +1153,7 @@ pub(crate) fn wav_header_from(
     prefix: &[u8],
     file: &File,
     len: u64,
-) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
+) -> Result<WavHeader> {
     parse_wav_header_encoded(&mut crate::registry::PrefixedReader::new(file, prefix, len))
 }
 
@@ -1173,7 +1166,12 @@ pub(crate) fn read_direct<T>(file: &File, head: &[u8], len: u64) -> Option<Audio
 where
     T: StandardSample + 'static,
 {
-    let (info, offset, encoding) = wav_header_from(head, file, len).ok()?;
+    let WavHeader {
+        base: info,
+        offset,
+        encoding,
+        ..
+    } = wav_header_from(head, file, len).ok()?;
     if encoding != WavEncoding::Linear {
         return None;
     }
@@ -1243,7 +1241,7 @@ impl WavMetadata {
 }
 
 // Write complete WAV file to a writer
-pub(crate) fn write_wav<T, W>(writer: W, audio: &AudioSamples<T>, opts: WriteOptions) -> AudioIOResult<()>
+pub(crate) fn write_wav<T, W>(writer: W, audio: &AudioSamples<T>, opts: WriteOptions) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
@@ -1257,7 +1255,7 @@ pub(crate) fn write_wav_with_metadata<T, W>(
     audio: &AudioSamples<T>,
     opts: WriteOptions,
     metadata: &WavMetadata,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
@@ -1273,7 +1271,7 @@ pub(crate) fn write_wav_file<T>(
     audio: &AudioSamples<T>,
     opts: WriteOptions,
     metadata: &WavMetadata,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + Sync + 'static,
 {
@@ -1287,7 +1285,7 @@ pub(crate) fn write_wav_file_as<T, U>(
     audio: &AudioSamples<T>,
     opts: WriteOptions,
     metadata: &WavMetadata,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + ConvertTo<U> + Sync + 'static,
     U: StandardSample + 'static,
@@ -1309,12 +1307,12 @@ fn write_wav_parts<T, U, W, F>(
     opts: WriteOptions,
     metadata: &WavMetadata,
     write_samples: F,
-) -> AudioIOResult<()>
+) -> Result<()>
 where
     T: StandardSample + 'static,
     U: StandardSample + 'static,
     W: Write,
-    F: FnOnce(&mut W, &[u8], ndarray::ArrayView2<'_, T>, u64) -> AudioIOResult<()>,
+    F: FnOnce(&mut W, &[u8], ndarray::ArrayView2<'_, T>, u64) -> Result<()>,
 {
     let sample_rate = audio.sample_rate().get();
     let channels = crate::wav::header::wav_channels(audio.num_channels().get())?;
@@ -1329,7 +1327,7 @@ where
         .checked_mul(audio.num_channels().get() as usize)
         .and_then(|v| v.checked_mul(bytes_per_sample_disk))
         .ok_or_else(|| {
-            AudioIOError::corrupted_data_simple(
+            Error::corrupted_data_simple(
                 "Byte size overflow during header calculation",
                 format!(
                     "channels={}, samples_per_channel={}, bytes_per_sample={}",
@@ -1354,7 +1352,7 @@ where
     let file_size = 4 + fmt_total_size + 8 + padded_data_size + metadata_bytes.len(); // WAVE + FMT + DATA + metadata
 
     if file_size > u32::MAX as usize {
-        return Err(AudioIOError::unsupported_format(format!(
+        return Err(Error::unsupported_format(format!(
             "A WAV file holds at most 4 GiB; this one would take {file_size} bytes"
         )));
     }
@@ -1392,19 +1390,6 @@ where
     }
     writer.flush()?;
     Ok(())
-}
-
-impl<'a> AudioFileWrite for WavFile<'a> {
-    fn write<P, T>(&mut self, out_fp: P) -> AudioIOResult<()>
-    where
-        P: AsRef<Path>,
-        T: StandardSample + 'static,
-    {
-        let audio = self.read::<T>()?;
-        let mut file = crate::fastio::open_for_overwrite(out_fp.as_ref())?;
-        write_wav_file(&mut file, &audio, WriteOptions::default(), &WavMetadata::default())?;
-        Ok(crate::fastio::finish_overwrite(&mut file)?)
-    }
 }
 
 impl Display for WavFile<'_> {
@@ -1485,10 +1470,10 @@ mod wav_tests {
         let wav_file =
             WavFile::open_with_options(wav_path, OpenOptions::default()).expect("Failed to open test WAV file");
 
-        let base_info = wav_file.base_info().expect("Failed to get base info");
+        let base_info = crate::info(wav_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100), "Sample rate mismatch");
-        assert_eq!(base_info.channels, 2, "Channel count mismatch");
-        assert_eq!(base_info.bits_per_sample, 16, "Bits per sample mismatch");
+        assert_eq!(base_info.channels.get(), 2, "Channel count mismatch");
+        assert_eq!(base_info.bits_per_sample, Some(16), "Bits per sample mismatch");
 
         let specific_info = wav_file.specific_info();
         assert_eq!(specific_info.encoding, FormatCode::Pcm, "Encoding mismatch");
@@ -1535,10 +1520,10 @@ mod wav_tests {
         let wav_file =
             WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
 
-        let base_info = wav_file.base_info().expect("Failed to get base info");
+        let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100));
-        assert_eq!(base_info.channels, 1);
-        assert_eq!(base_info.bits_per_sample, 16);
+        assert_eq!(base_info.channels.get(), 1);
+        assert_eq!(base_info.bits_per_sample, Some(16));
 
         let read_samples = wav_file.read::<i16>().expect("Failed to read samples");
         assert_eq!(read_samples.total_samples(), sine_i16.total_samples());
@@ -1573,10 +1558,10 @@ mod wav_tests {
         let wav_file =
             WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
 
-        let base_info = wav_file.base_info().expect("Failed to get base info");
+        let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(48000));
-        assert_eq!(base_info.channels, 1);
-        assert_eq!(base_info.bits_per_sample, 32);
+        assert_eq!(base_info.channels.get(), 1);
+        assert_eq!(base_info.bits_per_sample, Some(32));
 
         let read_samples = wav_file.read::<f32>().expect("Failed to read samples");
         assert_eq!(read_samples.total_samples(), sine_samples.total_samples());
@@ -1655,10 +1640,10 @@ mod wav_tests {
         let wav_file =
             WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
 
-        let base_info = wav_file.base_info().expect("Failed to get base info");
+        let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100));
-        assert_eq!(base_info.channels, 2);
-        assert_eq!(base_info.bits_per_sample, 32);
+        assert_eq!(base_info.channels.get(), 2);
+        assert_eq!(base_info.bits_per_sample, Some(32));
 
         let read_samples = wav_file.read::<f32>().expect("Failed to read samples");
         assert_eq!(read_samples.total_samples(), stereo.total_samples());
@@ -1692,55 +1677,13 @@ mod wav_tests {
         let wav_file =
             WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
 
-        let base_info = wav_file.base_info().expect("Failed to get base info");
-        assert_eq!(base_info.bits_per_sample, 16);
+        let base_info = crate::info(&output_path).expect("Failed to get base info");
+        assert_eq!(base_info.bits_per_sample, Some(16));
 
         let fmt_chunk = wav_file.fmt_chunk();
         assert_eq!(fmt_chunk.format_code(), FormatCode::Pcm);
 
         // Clean up
-        fs::remove_file(&output_path).ok();
-    }
-
-    #[test]
-    fn test_audiofilewrite_trait() {
-        use std::fs;
-
-        use audio_samples::sine_wave;
-
-        // Create a test WAV file first
-        let sample_rate = sample_rate!(22050);
-        let sine_samples = sine_wave::<i16>(330.0, Duration::from_secs_f64(0.2), sample_rate, 0.5).unwrap();
-        let input_path = std::env::temp_dir().join("test_input.wav");
-        write_wav(
-            std::fs::File::create(&input_path).expect("Failed to create input file"),
-            &sine_samples,
-            WriteOptions::default(),
-        )
-        .expect("Failed to write input WAV file");
-
-        // Open the WAV file and use the trait method to write as f32
-        let mut wav_file =
-            WavFile::open_with_options(&input_path, OpenOptions::default()).expect("Failed to open input WAV file");
-
-        let output_path = std::env::temp_dir().join("test_trait_output.wav");
-        wav_file
-            .write::<_, f32>(&output_path)
-            .expect("Failed to write using trait method");
-
-        // Verify the output is f32
-        let output_wav =
-            WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open output WAV file");
-
-        let base_info = output_wav.base_info().expect("Failed to get base info");
-        assert_eq!(base_info.bits_per_sample, 32);
-        assert_eq!(base_info.sample_rate, sample_rate!(22050));
-
-        let fmt_chunk = output_wav.fmt_chunk();
-        assert_eq!(fmt_chunk.format_code(), FormatCode::IeeeFloat);
-
-        // Clean up
-        fs::remove_file(&input_path).ok();
         fs::remove_file(&output_path).ok();
     }
 
@@ -1778,11 +1721,11 @@ mod wav_tests {
                     // Validate WAV structure
                     let wav_file = WavFile::open_with_options(&output_path, OpenOptions::default())
                         .expect("Failed to open WAV file");
-                    let base_info = wav_file.base_info().expect("Failed to get WAV base info");
+                    let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
 
                     assert_eq!(base_info.sample_rate, sample_rate!(44100));
-                    assert_eq!(base_info.bits_per_sample, *expected_bits);
+                    assert_eq!(base_info.bits_per_sample, Some(*expected_bits));
                     assert_eq!(fmt_chunk.format_code(), *expected_format);
 
                     // Read back and verify data integrity
@@ -1803,11 +1746,11 @@ mod wav_tests {
                     // Validate WAV structure
                     let wav_file = WavFile::open_with_options(&output_path, OpenOptions::default())
                         .expect("Failed to open WAV file");
-                    let base_info = wav_file.base_info().expect("Failed to get WAV base info");
+                    let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
 
                     assert_eq!(base_info.sample_rate, sample_rate!(44100));
-                    assert_eq!(base_info.bits_per_sample, *expected_bits);
+                    assert_eq!(base_info.bits_per_sample, Some(*expected_bits));
                     assert_eq!(fmt_chunk.format_code(), *expected_format);
 
                     // Read back and verify data integrity
@@ -1827,11 +1770,11 @@ mod wav_tests {
                     // Validate WAV structure
                     let wav_file = WavFile::open_with_options(&output_path, OpenOptions::default())
                         .expect("Failed to open WAV file");
-                    let base_info = wav_file.base_info().expect("Failed to get WAV base info");
+                    let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
 
                     assert_eq!(base_info.sample_rate, sample_rate!(44100));
-                    assert_eq!(base_info.bits_per_sample, *expected_bits);
+                    assert_eq!(base_info.bits_per_sample, Some(*expected_bits));
                     assert_eq!(fmt_chunk.format_code(), *expected_format);
 
                     // Read back and verify data integrity (with small tolerance for f32)

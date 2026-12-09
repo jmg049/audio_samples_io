@@ -66,11 +66,13 @@ fn aiff_reports_metadata() {
     );
 
     let base = info(&path).expect("info");
-    assert_eq!(base.file_type, FileType::AIFF);
+    assert_eq!(base.format, audio_samples_io::Format::Aiff);
+    assert_eq!(base.codec, audio_samples_io::Codec::Pcm);
     assert_eq!(base.sample_rate.get(), 48_000);
-    assert_eq!(base.channels, 1);
-    assert_eq!(base.bits_per_sample, 16);
-    assert_eq!(base.total_samples, audio.samples_per_channel().get());
+    assert_eq!(base.channels.get(), 1);
+    assert_eq!(base.bits_per_sample, Some(16));
+    assert_eq!(base.frames, Some(audio.samples_per_channel().get() as u64));
+    assert_eq!(base.channel_layout, Some(audio_samples_io::ChannelLayout::MONO));
 
     std::fs::remove_file(&path).ok();
 }

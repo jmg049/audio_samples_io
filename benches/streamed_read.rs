@@ -15,9 +15,9 @@ use std::{
 
 use audio_samples::{AudioSamples, AudioTypeConversion, channels};
 use audio_samples_io::{
+    AudioReader,
     aiff::StreamedAiffFile,
     open_streamed, open_streamed_flac,
-    traits::{AudioStreamRead, AudioStreamReader},
     wav::StreamedWavFile,
     write,
 };
@@ -72,12 +72,12 @@ fn assets() -> BenchResult<Vec<Asset>> {
 }
 
 /// Read the whole stream `chunk` frames at a time; returns the frames read.
-fn drain<S: AudioStreamRead>(stream: &mut S, chunk: NonZeroUsize) -> BenchResult<usize> {
-    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(stream)).ok_or("sample rate is 0")?;
+fn drain<S: AudioReader>(stream: &mut S, chunk: NonZeroUsize) -> BenchResult<usize> {
+    let rate = stream.info().sample_rate;
     let mut buffer = AudioSamples::<f32>::zeros_multi(channels!(2), chunk, rate);
     let mut total = 0;
     loop {
-        let n = stream.read_frames_into(&mut buffer, chunk)?;
+        let n = stream.read_into(&mut buffer, chunk)?;
         if n == 0 {
             break;
         }

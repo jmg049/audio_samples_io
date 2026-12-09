@@ -11,8 +11,8 @@
 //! and each block is entropy-coded into a self-contained frame. The writer therefore
 //! buffers incoming samples until a full block (`block_size`) is available, encodes that
 //! block with the same routine used by the bulk [`write_flac`](super::write_flac) path,
-//! and flushes the encoded frame. Any trailing partial block is encoded on
-//! [`finalize`](AudioStreamWriter::finalize).
+//! and flushes the encoded frame. Any trailing partial block is encoded by
+//! [`finish`](crate::AudioWriter::finish).
 //!
 //! The total sample count and block sizes in STREAMINFO are unknown up front, so the
 //! writer requires a [`WriteSeek`] destination and back-patches the STREAMINFO block on
@@ -32,8 +32,7 @@ use super::{
 };
 use crate::{
     WriteSeek,
-    error::{AudioIOError, AudioIOResult},
-    traits::{AudioStreamWrite, AudioStreamWriter},
+    error::{Error, Result},
     types::{ValidatedSampleType, channel_frame_view},
 };
 
@@ -50,22 +49,22 @@ use crate::{
 ///
 /// The output bit depth is fixed at construction from the configured sample type, matching
 /// [`write_flac`](crate::flac::write_flac): 16-bit for `i16`, 24-bit for every other supported type. Each call to
-/// [`write_frames`](AudioStreamWrite::write_frames) must supply samples that map to the
+/// [`write`](crate::AudioWriter::write) must supply samples that map to the
 /// same bit depth.
 ///
 /// # Finalization
 ///
-/// Call [`finalize`](AudioStreamWriter::finalize) when done to encode the trailing partial
+/// Call [`finish`](crate::AudioWriter::finish) when done to encode the trailing partial
 /// block and back-patch STREAMINFO with the final sample count. If the writer is dropped
-/// without an explicit `finalize`, it finalizes on a best-effort basis (errors are
-/// swallowed, since [`Drop`] cannot report them); prefer calling `finalize` yourself so
-/// I/O errors surface.
+/// without `finish`, it finalizes on a best-effort basis (errors are swallowed, since
+/// [`Drop`] cannot report them); prefer calling `finish` yourself so I/O errors surface.
 pub struct StreamedFlacWriter<W>
 where
     W: WriteSeek,
 {
     /// The underlying seekable writer.
-    writer: W,
+    /// `None` only after `AudioWriter::finish` has taken it back.
+    writer: Option<W>,
     /// Number of channels.
     channels: u16,
     /// Sample rate in Hz.
@@ -97,7 +96,7 @@ where
     W: WriteSeek,
 {
     /// Create a streaming FLAC writer for 16-bit output.
-    pub fn new_i16(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i16(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(
             writer,
             channels,
@@ -108,7 +107,7 @@ where
     }
 
     /// Create a streaming FLAC writer for 24-bit output from 24-bit PCM input.
-    pub fn new_i24(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i24(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(
             writer,
             channels,
@@ -119,7 +118,7 @@ where
     }
 
     /// Create a streaming FLAC writer for 24-bit output from 32-bit PCM input.
-    pub fn new_i32(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i32(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(
             writer,
             channels,
@@ -130,7 +129,7 @@ where
     }
 
     /// Create a streaming FLAC writer for 24-bit output from 32-bit float input.
-    pub fn new_f32(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_f32(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(
             writer,
             channels,
@@ -141,7 +140,7 @@ where
     }
 
     /// Create a streaming FLAC writer for 24-bit output from 64-bit float input.
-    pub fn new_f64(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_f64(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new(
             writer,
             channels,
@@ -161,9 +160,9 @@ where
         sample_rate: u32,
         sample_type: ValidatedSampleType,
         level: CompressionLevel,
-    ) -> AudioIOResult<Self> {
+    ) -> Result<Self> {
         if channels == 0 || channels > 8 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Invalid channel count for FLAC",
                 format!("FLAC supports 1-8 channels, got {channels}"),
             ));
@@ -199,7 +198,7 @@ where
             .collect();
 
         Ok(Self {
-            writer,
+            writer: Some(writer),
             channels,
             sample_rate,
             bits_per_sample,
@@ -249,7 +248,7 @@ where
     W: WriteSeek,
 {
     /// Encode `accum[..][start..start + len]` as one frame and write it.
-    fn encode_block(&mut self, start: usize, len: usize) -> AudioIOResult<()> {
+    fn encode_block(&mut self, start: usize, len: usize) -> Result<()> {
         let width = usize::from(self.bits_per_sample) / 8;
         self.md5.update(interleave_le(
             &self.accum.iter().map(|c| &c[start..start + len]).collect::<Vec<_>>(),
@@ -269,25 +268,51 @@ where
                 self.sample_rate,
                 self.frame_number,
             )
-            .map_err(AudioIOError::FlacError)?;
-        self.writer.write_all(frame)?;
+            .map_err(Error::from)?;
+        self.writer
+            .as_mut()
+            .ok_or_else(|| Error::invalid_input("the FLAC writer has finished"))?
+            .write_all(frame)?;
         self.frame_number += 1;
         Ok(())
     }
 }
 
-impl<W> AudioStreamWriter for StreamedFlacWriter<W>
+impl<W> StreamedFlacWriter<W>
 where
     W: WriteSeek,
 {
-    fn flush(&mut self) -> AudioIOResult<()> {
+    /// The destination; an error once [`AudioWriter::finish`](crate::AudioWriter::finish) has
+    /// taken it back.
+    fn out(&mut self) -> Result<&mut W> {
+        self.writer
+            .as_mut()
+            .ok_or_else(|| Error::invalid_input("the FLAC writer has finished"))
+    }
+
+    /// Finalise the stream and give back the destination.
+    pub(crate) fn finish_inner(mut self) -> Result<W> {
+        self.finalize()?;
+        self.writer
+            .take()
+            .ok_or_else(|| Error::invalid_input("the FLAC writer has finished"))
+    }
+}
+
+impl<W> StreamedFlacWriter<W>
+where
+    W: WriteSeek,
+{
+    pub(crate) fn flush_output(&mut self) -> Result<()> {
         // Flush already-encoded frame bytes; the partial block stays buffered until
         // finalize() so the stream remains a valid fixed-blocksize FLAC stream.
-        self.writer.flush()?;
+        if let Some(writer) = self.writer.as_mut() {
+            writer.flush()?;
+        }
         Ok(())
     }
 
-    fn finalize(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn finalize(&mut self) -> Result<()> {
         if self.finalized {
             return Ok(()); // Idempotent
         }
@@ -323,52 +348,42 @@ where
         };
         let streaminfo_bytes = stream_info.to_bytes();
 
-        let end = self.writer.stream_position()?;
-        self.writer.seek(SeekFrom::Start(self.streaminfo_offset))?;
-        self.writer.write_all(&streaminfo_bytes)?;
-        self.writer.seek(SeekFrom::Start(end))?;
-        self.writer.flush()?;
+        let streaminfo_offset = self.streaminfo_offset;
+        let writer = self.out()?;
+        let end = writer.stream_position()?;
+        writer.seek(SeekFrom::Start(streaminfo_offset))?;
+        writer.write_all(&streaminfo_bytes)?;
+        writer.seek(SeekFrom::Start(end))?;
+        writer.flush()?;
 
         self.finalized = true;
         Ok(())
     }
 
-    fn is_finalized(&self) -> bool {
-        self.finalized
-    }
-
-    fn frames_written(&self) -> usize {
+    pub(crate) fn frame_count(&self) -> usize {
         self.frames_written
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
     }
 }
 
-impl<W> AudioStreamWrite for StreamedFlacWriter<W>
+impl<W> StreamedFlacWriter<W>
 where
     W: WriteSeek,
 {
-    fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> AudioIOResult<usize>
+    pub(crate) fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
         if self.finalized {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Cannot write to finalized stream",
-                "Call write_frames before finalize()",
+                "Call write before finish",
             ));
         }
 
         // Validate channel count.
         let input_channels = samples.num_channels();
         if input_channels.get() != self.channels as u32 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Channel count mismatch",
                 format!(
                     "Writer configured for {} channels, got {} channels",
@@ -380,7 +395,7 @@ where
         // Validate bit depth: every chunk must map to the writer's configured depth.
         let chunk_bits = flac_bits_per_sample::<T>();
         if chunk_bits != self.bits_per_sample {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Sample bit-depth mismatch",
                 format!(
                     "Writer configured for {}-bit FLAC, but input maps to {}-bit",
@@ -419,7 +434,8 @@ where
 /// Unlike the WAV writer, FLAC buffers a partial block in memory, so dropping without
 /// finalizing would lose those samples *and* leave STREAMINFO's sample count at zero. We
 /// therefore finalize on drop, swallowing errors (a destructor cannot report them) and
-/// warning in debug builds. Prefer calling `finalize()` explicitly so I/O errors surface.
+/// warning in debug builds. Prefer calling [`finish`](crate::AudioWriter::finish) so I/O errors
+/// surface.
 impl<W> Drop for StreamedFlacWriter<W>
 where
     W: WriteSeek,
@@ -429,11 +445,13 @@ where
             #[cfg(debug_assertions)]
             if self.frames_written > 0 {
                 eprintln!(
-                    "Warning: StreamedFlacWriter dropped without calling finalize(); \
-                     finalizing now. Call finalize() explicitly to surface I/O errors."
+                    "Warning: StreamedFlacWriter dropped without calling finish(); \
+                     finalizing now. Call finish() to surface I/O errors."
                 );
             }
             let _ = self.finalize();
         }
     }
 }
+
+crate::traits::impl_audio_writer!(StreamedFlacWriter, crate::WriteSeek, w => w.finish_inner());

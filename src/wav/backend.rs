@@ -9,11 +9,11 @@ use audio_samples::{
     traits::StandardSample,
 };
 
-use crate::error::{AudioIOError, AudioIOResult};
+use crate::error::{Error, Result};
 use crate::registry::{Backend, Source};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
 use crate::traits::{AudioFile, AudioFileRead};
-use crate::types::{BaseAudioInfo, OpenOptions, ValidatedSampleType, WriteOptions};
+use crate::types::{OpenOptions, ValidatedSampleType, WriteOptions};
 use crate::wav::wav_file::{WavMetadata, wav_header_from};
 use crate::wav::{StreamedWavFile, StreamedWavWriter, WavFile};
 use crate::WriteSeek;
@@ -22,13 +22,13 @@ use crate::WriteSeek;
 pub(crate) struct WavBackend;
 
 /// The header of the file behind `src`.
-fn header(src: &Source<'_>) -> AudioIOResult<BaseAudioInfo> {
+fn header(src: &Source<'_>) -> Result<crate::AudioInfo> {
     let len = src.len()?;
-    wav_header_from(src.head(), &src.file, len).map(|(info, _, _)| info)
+    wav_header_from(src.head(), &src.file, len).map(|h| h.info)
 }
 
 /// A streamed reader over the file behind `src`, buffered by its [`StreamPlan`](crate::StreamPlan).
-pub(crate) fn open_buffered(src: Source<'_>) -> AudioIOResult<StreamedWavFile<BufReader<File>>> {
+pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedWavFile<BufReader<File>>> {
     let plan = crate::fastio::stream_plan(&src.file);
     // A standard buffered reader passes requests of its capacity and more straight through, so
     // the large buffer of the `StreamPlan` is used only where the plan never reads straight into
@@ -46,7 +46,7 @@ pub(crate) fn open_buffered(src: Source<'_>) -> AudioIOResult<StreamedWavFile<Bu
 }
 
 /// A `StreamedWavWriter` that stores samples of type `T`.
-pub(crate) fn writer_for_type<T, W>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedWavWriter<W>>
+pub(crate) fn writer_for_type<T, W>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedWavWriter<W>>
 where
     T: StandardSample + 'static,
     W: WriteSeek,
@@ -59,26 +59,23 @@ where
         id if id == TypeId::of::<i32>() => StreamedWavWriter::new_i32(writer, channels, sample_rate),
         id if id == TypeId::of::<f32>() => StreamedWavWriter::new_f32(writer, channels, sample_rate),
         id if id == TypeId::of::<f64>() => StreamedWavWriter::new_f64(writer, channels, sample_rate),
-        _ => Err(AudioIOError::unsupported_format(format!(
+        _ => Err(Error::unsupported_format(format!(
             "No WAV encoding for sample type (TypeId: {type_id:?})"
         ))),
     }
 }
 
 impl Backend for WavBackend {
-    fn info(src: Source<'_>) -> AudioIOResult<BaseAudioInfo> {
+    fn info(src: Source<'_>) -> Result<crate::AudioInfo> {
         // Header only: the file is neither mapped nor read further.
         header(&src)
     }
 
-    fn native_type(src: Source<'_>) -> AudioIOResult<ValidatedSampleType> {
-        let info = header(&src)?;
-        ValidatedSampleType::try_from(info.sample_type).map_err(|_| {
-            AudioIOError::unsupported_format(format!("Unsupported native sample type: {:?}", info.sample_type))
-        })
+    fn native_type(src: Source<'_>) -> Result<ValidatedSampleType> {
+        Ok(header(&src)?.sample_type)
     }
 
-    fn read<T>(src: Source<'_>) -> AudioIOResult<AudioSamples<'static, T>>
+    fn read<T>(src: Source<'_>) -> Result<AudioSamples<'static, T>>
     where
         T: StandardSample + 'static,
     {
@@ -91,7 +88,7 @@ impl Backend for WavBackend {
         Ok(samples.into_owned())
     }
 
-    fn open_file(src: Source<'_>) -> AudioIOResult<Box<dyn AudioFile>> {
+    fn open_file(src: Source<'_>) -> Result<Box<dyn AudioFile>> {
         Ok(Box::new(WavFile::from_file(
             src.file,
             src.path.to_path_buf(),
@@ -99,18 +96,18 @@ impl Backend for WavBackend {
         )?))
     }
 
-    fn open_stream(src: Source<'_>) -> AudioIOResult<StreamedAudioReader<BufReader<File>>> {
+    fn open_stream(src: Source<'_>) -> Result<StreamedAudioReader<BufReader<File>>> {
         Ok(StreamedAudioReader::Wav(open_buffered(src)?))
     }
 
-    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> AudioIOResult<()>
+    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
     {
         crate::wav::wav_file::write_wav_file(file, audio, opts, &WavMetadata::default())
     }
 
-    fn write_file_as<T, U>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> AudioIOResult<()>
+    fn write_file_as<T, U>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + ConvertTo<U> + ConvertFrom<U> + Sync + 'static,
         U: StandardSample + 'static,
@@ -118,7 +115,7 @@ impl Backend for WavBackend {
         crate::wav::wav_file::write_wav_file_as::<T, U>(file, audio, opts, &WavMetadata::default())
     }
 
-    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> AudioIOResult<()>
+    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
         W: Write,
@@ -126,7 +123,7 @@ impl Backend for WavBackend {
         crate::wav::wav_file::write_wav(writer, audio, opts)
     }
 
-    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedAudioWriter<W>>
+    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedAudioWriter<W>>
     where
         T: StandardSample + 'static,
         W: WriteSeek,
@@ -139,12 +136,10 @@ impl Backend for WavBackend {
     }
 
     #[cfg(feature = "numpy")]
-    fn read_interleaved<T>(src: Source<'_>) -> AudioIOResult<(non_empty_slice::NonEmptyVec<T>, BaseAudioInfo)>
+    fn read_interleaved<T>(src: Source<'_>) -> Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
     where
         T: StandardSample + 'static,
     {
-        use crate::traits::AudioFileMetadata;
-
         // Samples of the file's own type are read straight into the vector.
         #[cfg(target_endian = "little")]
         if TypeId::of::<T>() != TypeId::of::<I24>()
@@ -180,14 +175,20 @@ impl Backend for WavBackend {
 #[cfg(all(feature = "numpy", target_endian = "little"))]
 fn read_native_interleaved<T>(
     src: &Source<'_>,
-) -> AudioIOResult<Option<(non_empty_slice::NonEmptyVec<T>, BaseAudioInfo)>>
+) -> Result<Option<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>>
 where
     T: StandardSample + 'static,
 {
     use crate::wav::wav_file::WavEncoding;
 
     let len = src.len()?;
-    let Ok((info, offset, encoding)) = wav_header_from(src.head(), &src.file, len) else {
+    let Ok(crate::wav::wav_file::WavHeader {
+        base: info,
+        offset,
+        encoding,
+        ..
+    }) = wav_header_from(src.head(), &src.file, len)
+    else {
         return Ok(None);
     };
     if encoding != WavEncoding::Linear || info.sample_type != T::SAMPLE_TYPE {

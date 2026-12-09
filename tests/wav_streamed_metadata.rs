@@ -13,7 +13,7 @@ use std::io::Cursor;
 use audio_samples::{AudioSamples, sample_rate};
 use audio_samples_io::{
     OpenOptions,
-    traits::{AudioFile, AudioFileRead, AudioStreamWrite, AudioStreamWriter},
+    traits::{AudioFile, AudioFileRead, AudioWriter},
     types::ValidatedSampleType,
     wav::{CuePoint, StreamedWavWriter, WavFile, WavMetadata, WavSink, chunks::ChunkID, list_info::InfoMetadata},
     write_with_metadata_to,
@@ -57,12 +57,11 @@ fn audio() -> AudioSamples<'static, u8> {
 fn streamed_writer_bytes(meta: Option<&WavMetadata>) -> Vec<u8> {
     let mut buf = Cursor::new(Vec::new());
     let mut writer = StreamedWavWriter::new_u8(&mut buf, 1, 8_000).expect("writer");
-    writer.write_frames(&audio()).expect("write");
+    writer.write(&audio()).expect("write");
     if let Some(meta) = meta {
         writer.set_metadata(meta).expect("set metadata");
     }
-    writer.finalize().expect("finalize");
-    drop(writer);
+    writer.finish().expect("finish");
     buf.into_inner()
 }
 
@@ -73,9 +72,8 @@ fn sink_bytes(meta: Option<&WavMetadata>) -> Vec<u8> {
         None => WavSink::new(&mut buf, 1, 8_000, ValidatedSampleType::U8, Some(63)),
     }
     .expect("sink");
-    sink.write_frames(&audio()).expect("write");
-    sink.finalize().expect("finalize");
-    drop(sink);
+    sink.write(&audio()).expect("write");
+    sink.finish().expect("finish");
     buf
 }
 
@@ -154,18 +152,9 @@ fn metadata_can_be_set_before_any_audio() {
     let mut writer = StreamedWavWriter::new_u8(&mut buf, 1, 8_000).expect("writer");
     writer.set_metadata(&WavMetadata::default()).expect("set metadata");
     writer.set_metadata(&meta).expect("replace metadata");
-    writer.write_frames(&audio()).expect("write");
-    writer.finalize().expect("finalize");
-    drop(writer);
+    writer.write(&audio()).expect("write");
+    writer.finish().expect("finish");
     check_reads_back(&buf.into_inner(), &meta);
-}
-
-#[test]
-fn set_metadata_after_finalize_is_an_error() {
-    let mut buf = Cursor::new(Vec::new());
-    let mut writer = StreamedWavWriter::new_u8(&mut buf, 1, 8_000).expect("writer");
-    writer.finalize().expect("finalize");
-    assert!(writer.set_metadata(&metadata()).is_err());
 }
 
 #[test]

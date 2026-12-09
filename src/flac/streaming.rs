@@ -6,62 +6,59 @@
 
 use std::{
     io::SeekFrom,
-    num::{NonZeroU32, NonZeroUsize},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use audio_samples::{AudioSamples, ConvertFrom, ConvertTo, I24, traits::StandardSample};
 
 use crate::{
     ReadSeek,
-    error::{AudioIOError, AudioIOResult},
+    error::{Error, Result},
     fastio::read_full,
     flac::{
-        FlacFileInfo,
         constants::FLAC_MARKER,
         error::FlacError,
         flac_file::samples_from_last_frame,
         frame::{decode_frame_into_scratch, parse_frame_position},
         metadata::{MetadataBlockType, StreamInfo},
     },
-    traits::{AudioFileMetadata, AudioStreamRead, AudioStreamReader},
-    types::{BaseAudioInfo, FileType, ValidatedSampleType},
+    types::ValidatedSampleType,
 };
 
 /// A streaming FLAC reader that decodes frames on demand.
 ///
 /// Unlike `FlacFile` which loads everything into memory before decoding,
 /// `StreamedFlacFile` decodes one FLAC frame at a time as you call
-/// `read_frames_into`, keeping only a small sliding window of raw bytes
+/// [`read_into`](crate::AudioReader::read_into), keeping only a small sliding window of raw bytes
 /// plus the most recently decoded block in memory.
 ///
 /// # Example
 ///
 /// ```no_run
+/// use audio_samples_io::AudioReader;
 /// use audio_samples_io::flac::StreamedFlacFile;
-/// use audio_samples_io::traits::{AudioFileMetadata, AudioStreamRead, AudioStreamReader};
 /// use audio_samples::{AudioSamples, nzu};
-/// use std::{fs::File, io::BufReader, num::NonZeroU32};
+/// use std::{fs::File, io::BufReader};
 ///
 /// let file = BufReader::new(File::open("audio.flac")?);
 /// let mut streamed = StreamedFlacFile::new(file)?;
 ///
-/// let sample_rate = NonZeroU32::new(streamed.sample_rate()).ok_or("sample rate is 0")?;
-/// let channels = NonZeroU32::new(streamed.num_channels() as u32).ok_or("no channels")?;
-/// let mut buffer = AudioSamples::<f32>::zeros_multi(channels, nzu!(4096), sample_rate);
+/// let info = streamed.info().clone();
+/// let mut buffer = AudioSamples::<f32>::zeros_multi(info.channels, nzu!(4096), info.sample_rate);
 ///
-/// while streamed.remaining_frames() > 0 {
-///     let frames_read = streamed.read_frames_into(&mut buffer, nzu!(4096))?;
+/// while streamed.read_into(&mut buffer, nzu!(4096))? > 0 {
 ///     // Process buffer…
-///     if frames_read == 0 { break; }
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct StreamedFlacFile<R> {
+    /// What `AudioReader::info` reports; its length is filled in when the end is found.
+    audio_info: crate::AudioInfo,
     reader: R,
     file_path: PathBuf,
     stream_info: StreamInfo,
+    #[cfg_attr(not(feature = "numpy"), expect(dead_code, reason = "read by the NumPy path"))]
     validated_sample_type: ValidatedSampleType,
     /// Byte offset from file start where audio frames begin.
     audio_data_start: u64,
@@ -100,13 +97,11 @@ pub struct StreamedFlacFile<R> {
 impl<R: std::io::Read> StreamedFlacFile<R> {
     /// Create a new streaming FLAC reader from any `Read` source.
     ///
-    /// The file path is set to `"<stream>"` for error messages. Note that
-    /// [`seek_to_frame`](AudioStreamReader::seek_to_frame)/[`reset`](AudioStreamReader::reset)
-    /// (and therefore the [`AudioStreamReader`]/[`AudioStreamRead`] trait
-    /// impls) additionally require `R: Seek` — a plain `Read` source (e.g. a
-    /// network transport) can still be constructed and decoded via the
+    /// The file path is set to `"<stream>"` for error messages. Seeking, and so
+    /// [`AudioReader`](crate::AudioReader), additionally requires `R: Seek` — a plain `Read`
+    /// source (e.g. a network transport) can still be constructed and decoded via the
     /// inherent [`read_frames_into`](Self::read_frames_into), just not seek.
-    pub fn new(reader: R) -> AudioIOResult<Self> {
+    pub fn new(reader: R) -> Result<Self> {
         Self::new_with_path(reader, PathBuf::from("<stream>"))
     }
 
@@ -152,7 +147,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
 
     /// Create a new streaming FLAC reader with an associated path.
     #[deny(clippy::indexing_slicing)]
-    pub fn new_with_path(mut reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
+    pub fn new_with_path(mut reader: R, file_path: PathBuf) -> Result<Self> {
         // Tracked manually (rather than via `Seek::stream_position`) so this
         // constructor works for any `Read` source, not just `Read + Seek`.
         let mut bytes_read: u64 = 0;
@@ -160,14 +155,14 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         // Read and validate the 4-byte FLAC marker.
         let mut marker = [0u8; 4];
         reader.read_exact(&mut marker).map_err(|_| {
-            AudioIOError::corrupted_data_simple(
+            Error::corrupted_data_simple(
                 "File too small to be a valid FLAC file",
                 "Could not read 4-byte FLAC marker",
             )
         })?;
         bytes_read += 4;
         if marker != FLAC_MARKER {
-            return Err(AudioIOError::FlacError(FlacError::invalid_marker(marker)));
+            return Err(Error::from(FlacError::invalid_marker(marker)));
         }
 
         // Streaming-parse metadata blocks until the is_last flag is set.
@@ -180,7 +175,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
             //   bytes 1-3: block data length (big-endian 24-bit)
             let mut header = [0u8; 4];
             reader.read_exact(&mut header).map_err(|_| {
-                AudioIOError::corrupted_data_simple(
+                Error::corrupted_data_simple(
                     "Truncated FLAC metadata block header",
                     "Could not read 4-byte metadata block header",
                 )
@@ -208,7 +203,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
                 )?
             };
             if got < block_size as u64 {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "Truncated FLAC metadata block body",
                     format!("Block type {block_type:?} claimed {block_size} bytes but stream ended early"),
                 ));
@@ -217,11 +212,11 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
 
             // Parse STREAMINFO (block type 0).
             if block_type == MetadataBlockType::StreamInfo {
-                stream_info = Some(StreamInfo::from_bytes(&body).map_err(AudioIOError::FlacError)?);
+                stream_info = Some(StreamInfo::from_bytes(&body).map_err(Error::from)?);
             }
         }
 
-        let stream_info = stream_info.ok_or(AudioIOError::FlacError(FlacError::MissingStreamInfo))?;
+        let stream_info = stream_info.ok_or(Error::from(FlacError::MissingStreamInfo))?;
 
         // Audio data starts exactly where the metadata-block loop stopped
         // reading — unlike WAV/AIFF's growing header buffer, this parser
@@ -234,7 +229,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
             17..=24 => ValidatedSampleType::I24,
             25..=32 => ValidatedSampleType::I32,
             bits => {
-                return Err(AudioIOError::FlacError(FlacError::InvalidBitsPerSample { bits }));
+                return Err(Error::from(FlacError::InvalidBitsPerSample { bits }));
             },
         };
 
@@ -255,7 +250,9 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         let scratch: Vec<Vec<i32>> = (0..num_channels).map(|_| Vec::new()).collect();
         let pending: Vec<Vec<i32>> = (0..num_channels).map(|_| Vec::new()).collect();
 
+        let audio_info = stream_info.audio_info((total_frames != usize::MAX).then_some(total_frames as u64))?;
         Ok(StreamedFlacFile {
+            audio_info,
             reader,
             file_path,
             stream_info,
@@ -285,7 +282,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
 impl<R: std::io::Read> StreamedFlacFile<R> {
     /// Compact remaining data to the front of `read_buf`, grow if needed,
     /// then read more bytes from `self.reader`.
-    fn refill_buf(&mut self) -> AudioIOResult<()> {
+    fn refill_buf(&mut self) -> Result<()> {
         // Compact: move unread bytes to the front.
         if self.buf_start > 0 {
             self.read_buf.copy_within(self.buf_start..self.buf_end, 0);
@@ -313,7 +310,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
             match self.reader.read(&mut self.read_buf[self.buf_end..]) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {},
                 // `min`: a reader that claims more than it was given is held to the buffer.
-                result => break result.map_err(AudioIOError::from)?.min(cap - self.buf_end),
+                result => break result.map_err(Error::from)?.min(cap - self.buf_end),
             }
         };
 
@@ -327,7 +324,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     /// Decode the next FLAC frame into `self.pending`.
     ///
     /// Returns `Ok(true)` when a frame was decoded and `Ok(false)` at end-of-stream.
-    fn decode_next_frame(&mut self) -> AudioIOResult<bool> {
+    fn decode_next_frame(&mut self) -> Result<bool> {
         if !self.decode_next_into_scratch()? {
             return Ok(false);
         }
@@ -341,17 +338,18 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     ///
     /// Returns `Ok(true)` when a frame was successfully decoded and `Ok(false)` at
     /// end-of-stream. At the end of a stream of unknown length, the length becomes known.
-    fn decode_next_into_scratch(&mut self) -> AudioIOResult<bool> {
+    fn decode_next_into_scratch(&mut self) -> Result<bool> {
         let decoded = self.decode_buffered_frame()?;
         if !decoded && self.stream_info.total_samples == 0 {
             self.total_frames = usize::try_from(self.next_frame_sample).unwrap_or(usize::MAX);
+            self.audio_info.frames = Some(self.next_frame_sample);
         }
         Ok(decoded)
     }
 
     /// [`decode_next_into_scratch`](Self::decode_next_into_scratch) without the end-of-stream
     /// bookkeeping.
-    fn decode_buffered_frame(&mut self) -> AudioIOResult<bool> {
+    fn decode_buffered_frame(&mut self) -> Result<bool> {
         loop {
             // Refill before a frame might be cut off: decoding half a frame and retrying costs
             // more than moving a few bytes. Without a known frame size, at least the sync code.
@@ -413,7 +411,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
                     self.buf_start += 1;
                 },
                 Err(other) => {
-                    return Err(AudioIOError::FlacError(other));
+                    return Err(Error::from(other));
                 },
             }
         }
@@ -425,8 +423,19 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         self
     }
 
+    /// Sets the average bit rate that [`AudioReader::info`](crate::AudioReader::info) reports,
+    /// from the length of the source, `len` bytes, when the stream's length is known.
+    pub(crate) fn set_bitrate_from_len(&mut self, len: u64) {
+        self.audio_info.bitrate = self.audio_info.frames.filter(|&f| f > 0).and_then(|frames| {
+            let bits = u128::from(len.saturating_sub(self.audio_data_start))
+                * 8
+                * u128::from(self.audio_info.sample_rate.get());
+            u32::try_from(bits / u128::from(frames)).ok()
+        });
+    }
+
     /// The stream's parameters and where its frames start, for decoding the file as a whole.
-    #[cfg(feature = "numpy")]
+    #[cfg_attr(not(feature = "numpy"), allow(dead_code))]
     pub(crate) const fn stream_parameters(&self) -> (&StreamInfo, u64) {
         (&self.stream_info, self.audio_data_start)
     }
@@ -434,7 +443,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     /// Fill `out`, planar with `out.len() / channels` samples per channel, from the decoded
     /// stream. Returns the samples per channel read, which is less than asked at the end of the
     /// stream. Channel `c` starts at `out[c * per_channel]` whatever the count read.
-    pub fn read_planar_into<T>(&mut self, out: &mut [T]) -> AudioIOResult<usize>
+    pub fn read_planar_into<T>(&mut self, out: &mut [T]) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -510,9 +519,9 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     ///
     /// The frames are decoded into the buffer's own memory, so repeated reads do not
     /// allocate. Available for any
-    /// `Read` source — the [`AudioStreamRead`] trait impl below (`R: Read +
+    /// `Read` source — [`AudioReader::read_into`](crate::AudioReader::read_into) (`R: Read +
     /// Seek`) just delegates to this. The buffer must have the file's channel count
-    /// and sample rate, and keeps its layout (see [`AudioStreamRead::read_frames_into`]).
+    /// and sample rate, and keeps its layout.
     ///
     /// # Errors
     ///
@@ -522,7 +531,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
         &mut self,
         buffer: &mut AudioSamples<'_, T>,
         frame_count: NonZeroUsize,
-    ) -> AudioIOResult<usize>
+    ) -> Result<usize>
     where
         T: StandardSample + ConvertTo<T> + ConvertFrom<T> + 'static,
     {
@@ -565,11 +574,11 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
     /// For a stream whose STREAMINFO leaves the length out, find the length from the last frame
     /// and set `total_frames`. Only the end of the source is read, and the position is kept.
     /// The length stays unknown when no whole frame is found at the end.
-    pub(crate) fn find_length_from_end(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn find_length_from_end(&mut self) -> Result<()> {
         if self.total_frames != usize::MAX || self.stream_info.total_samples != 0 {
             return Ok(());
         }
-        let end = self.reader.seek(SeekFrom::End(0)).map_err(AudioIOError::from)?;
+        let end = self.reader.seek(SeekFrom::End(0)).map_err(Error::from)?;
         let audio_len = end.saturating_sub(self.audio_data_start);
         // At least two of the largest frames; when that size is unknown, 1 MiB, then larger.
         let mut window = match self.stream_info.frame_size_bound() {
@@ -581,9 +590,9 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
             let len = window.min(audio_len);
             self.reader
                 .seek(SeekFrom::Start(end - len))
-                .map_err(AudioIOError::from)?;
+                .map_err(Error::from)?;
             let mut tail = vec![0u8; len as usize];
-            let n = read_full(&mut self.reader, &mut tail).map_err(AudioIOError::from)?;
+            let n = read_full(&mut self.reader, &mut tail).map_err(Error::from)?;
             let found = samples_from_last_frame(&tail[..n], &self.stream_info);
             if found > 0 || len == audio_len {
                 break found;
@@ -592,16 +601,17 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
         };
         // Back to the end of the buffered bytes, where the next refill reads.
         let resume = self.buf_file_offset + self.buf_end as u64;
-        self.reader.seek(SeekFrom::Start(resume)).map_err(AudioIOError::from)?;
+        self.reader.seek(SeekFrom::Start(resume)).map_err(Error::from)?;
         if found > 0 {
             self.total_frames = usize::try_from(found).unwrap_or(usize::MAX);
+            self.audio_info.frames = Some(found);
         }
         Ok(())
     }
 
     /// Continue decoding from the frame at `offset`, which starts at `first_sample`.
-    fn restart_at(&mut self, first_sample: u64, offset: u64) -> AudioIOResult<()> {
-        self.reader.seek(SeekFrom::Start(offset)).map_err(AudioIOError::from)?;
+    fn restart_at(&mut self, first_sample: u64, offset: u64) -> Result<()> {
+        self.reader.seek(SeekFrom::Start(offset)).map_err(Error::from)?;
         self.buf_file_offset = offset;
         self.buf_start = 0;
         self.buf_end = 0;
@@ -618,9 +628,9 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
 
     /// An error when a seek to `frame` stopped short because the frames ended first, as they can
     /// in a stream of unknown length or a cut-off file. The position stays at the end.
-    fn check_reached(&self, frame: usize) -> AudioIOResult<()> {
+    fn check_reached(&self, frame: usize) -> Result<()> {
         if self.current_frame < frame {
-            return Err(AudioIOError::SeekError(format!(
+            return Err(Error::seek_error(format!(
                 "Frame {} is beyond end of stream (total frames: {})",
                 frame, self.current_frame
             )));
@@ -629,7 +639,7 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
     }
 
     /// Drop decoded samples until the next read returns sample `frame`.
-    fn discard_until(&mut self, frame: usize) -> AudioIOResult<()> {
+    fn discard_until(&mut self, frame: usize) -> Result<()> {
         while self.current_frame < frame {
             let available = self.pending_available();
             if available > 0 {
@@ -646,14 +656,14 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
 
     /// Bisect the file for a frame at or just before sample `frame`, starting from the known
     /// frame `lo`. Frames are found by their sync code and validated by their CRC-8.
-    fn bisect_for_frame(&mut self, frame: u64, mut lo: (u64, u64)) -> AudioIOResult<(u64, u64)> {
+    fn bisect_for_frame(&mut self, frame: u64, mut lo: (u64, u64)) -> Result<(u64, u64)> {
         let channels = self.stream_info.channels as usize;
         let bits = self.stream_info.bits_per_sample;
         let block = u64::from(self.stream_info.max_block_size.max(1));
         let min_block = u32::from(self.stream_info.min_block_size);
         let probe_len = 16384usize.max(self.stream_info.frame_size_bound() * 2);
         let mut probe = vec![0u8; probe_len];
-        let mut hi = self.reader.seek(SeekFrom::End(0)).map_err(AudioIOError::from)?;
+        let mut hi = self.reader.seek(SeekFrom::End(0)).map_err(Error::from)?;
         let mut hi_sample = self.total_frames as u64;
 
         for _ in 0..48 {
@@ -665,8 +675,8 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
             let estimate = (u128::from(hi - lo.1) * u128::from(frame - lo.0) / u128::from(span_samples)) as u64;
             let at = lo.1 + estimate.min(hi - lo.1 - 1);
 
-            self.reader.seek(SeekFrom::Start(at)).map_err(AudioIOError::from)?;
-            let n = read_full(&mut self.reader, &mut probe).map_err(AudioIOError::from)?;
+            self.reader.seek(SeekFrom::Start(at)).map_err(Error::from)?;
+            let n = read_full(&mut self.reader, &mut probe).map_err(Error::from)?;
             let found = (0..n.saturating_sub(1)).find_map(|i| {
                 if probe[i] != 0xFF || (probe[i + 1] & 0xFC) != 0xF8 {
                     return None;
@@ -689,35 +699,26 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
     }
 }
 
-// ─── AudioFileMetadata ────────────────────────────────────────────────────────
+// ─── Header information ───────────────────────────────────────────────────────
 
-impl<R: std::io::Read> AudioFileMetadata for StreamedFlacFile<R> {
-    fn open_metadata<P: AsRef<Path>>(_path: P) -> AudioIOResult<Self>
-    where
-        Self: Sized,
-    {
-        Err(AudioIOError::corrupted_data_simple(
-            "StreamedFlacFile requires a reader",
-            "Use StreamedFlacFile::new() instead",
-        ))
-    }
-
-    fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
+impl<R: std::io::Read> StreamedFlacFile<R> {
+    #[cfg(feature = "numpy")]
+    pub(crate) fn base_info(&self) -> Result<crate::types::BaseAudioInfo> {
         let si = &self.stream_info;
         let channels = si.channels as u16;
         let bits_per_sample = si.bits_per_sample as u16;
         let bytes_per_sample = bits_per_sample.div_ceil(8);
         let block_align = channels * bytes_per_sample;
-        let sample_rate = NonZeroU32::new(si.sample_rate)
-            .ok_or_else(|| AudioIOError::corrupted_data_simple("Invalid sample rate", "sample rate cannot be zero"))?;
+        let sample_rate = std::num::NonZeroU32::new(si.sample_rate)
+            .ok_or_else(|| Error::corrupted_data_simple("Invalid sample rate", "sample rate cannot be zero"))?;
         let byte_rate = sample_rate.get() * block_align as u32;
 
         // `usize::MAX` frames, and so samples, while the length is unknown.
         let samples_per_channel = self.total_frames;
         let total_all_channels = samples_per_channel.saturating_mul(channels as usize);
-        let duration = Duration::from_secs_f64(samples_per_channel as f64 / sample_rate.get() as f64);
+        let duration = std::time::Duration::from_secs_f64(samples_per_channel as f64 / sample_rate.get() as f64);
 
-        Ok(BaseAudioInfo::new(
+        Ok(crate::types::BaseAudioInfo::new(
             sample_rate,
             channels,
             bits_per_sample,
@@ -726,86 +727,23 @@ impl<R: std::io::Read> AudioFileMetadata for StreamedFlacFile<R> {
             block_align,
             total_all_channels,
             duration,
-            FileType::FLAC,
+            crate::types::FileType::FLAC,
             self.validated_sample_type.into(),
         ))
     }
 
-    #[allow(refining_impl_trait)]
-    fn specific_info(&self) -> FlacFileInfo {
-        let si = &self.stream_info;
-        FlacFileInfo {
-            // We don't track metadata blocks during streaming parse.
-            metadata_blocks: vec![],
-            md5_signature: Some(si.md5_signature),
-            min_block_size: si.min_block_size,
-            max_block_size: si.max_block_size,
-            min_frame_size: si.min_frame_size,
-            max_frame_size: si.max_frame_size,
-        }
-    }
-
-    fn file_type(&self) -> FileType {
-        FileType::FLAC
-    }
-
-    fn file_path(&self) -> &Path {
+    /// The path the file was opened from, as given to the constructor.
+    pub fn file_path(&self) -> &Path {
         self.file_path.as_path()
-    }
-
-    fn total_samples(&self) -> usize {
-        self.total_frames.saturating_mul(self.stream_info.channels as usize)
-    }
-
-    fn duration(&self) -> AudioIOResult<Duration> {
-        self.base_info().map(|info| info.duration)
-    }
-
-    fn sample_type(&self) -> ValidatedSampleType {
-        self.validated_sample_type
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.stream_info.channels as u16
     }
 }
 
-// ─── AudioStreamReader ────────────────────────────────────────────────────────
+// ─── Seeking ──────────────────────────────────────────────────────────────────
 
-impl<R: ReadSeek> AudioStreamReader for StreamedFlacFile<R> {
-    #[inline]
-    fn current_frame(&self) -> usize {
-        StreamedFlacFile::current_frame(self)
-    }
-
-    #[inline]
-    fn remaining_frames(&self) -> usize {
-        StreamedFlacFile::remaining_frames(self)
-    }
-
-    #[inline]
-    fn total_frames(&self) -> usize {
-        StreamedFlacFile::total_frames(self)
-    }
-
-    #[inline]
-    fn sample_rate(&self) -> u32 {
-        StreamedFlacFile::sample_rate(self)
-    }
-
-    #[inline]
-    fn bytes_per_frame(&self) -> usize {
-        StreamedFlacFile::bytes_per_frame(self)
-    }
-
-    #[inline]
-    fn num_channels(&self) -> u16 {
-        StreamedFlacFile::num_channels(self)
-    }
-
-    fn seek_to_frame(&mut self, frame: usize) -> AudioIOResult<()> {
+impl<R: ReadSeek> StreamedFlacFile<R> {
+    pub(crate) fn seek_to_frame(&mut self, frame: usize) -> Result<()> {
         if frame > self.total_frames {
-            return Err(AudioIOError::SeekError(format!(
+            return Err(Error::seek_error(format!(
                 "Frame {} is beyond end of stream (total frames: {})",
                 frame, self.total_frames
             )));
@@ -840,7 +778,7 @@ impl<R: ReadSeek> AudioStreamReader for StreamedFlacFile<R> {
                 Err(e) => {
                     // Back to the end of the buffered bytes, where the next refill reads.
                     let end = self.buf_file_offset + self.buf_end as u64;
-                    self.reader.seek(SeekFrom::Start(end)).map_err(AudioIOError::from)?;
+                    self.reader.seek(SeekFrom::Start(end)).map_err(Error::from)?;
                     return Err(e);
                 },
             }
@@ -859,30 +797,15 @@ impl<R: ReadSeek> AudioStreamReader for StreamedFlacFile<R> {
         }
         self.check_reached(frame)
     }
-
-    fn reset(&mut self) -> AudioIOResult<()> {
-        self.seek_to_frame(0)
-    }
 }
 
-// ─── AudioStreamRead ──────────────────────────────────────────────────────────
+// ─── AudioReader ──────────────────────────────────────────────────────────────
 
-impl<R: ReadSeek> AudioStreamRead for StreamedFlacFile<R> {
-    fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frame_count: NonZeroUsize,
-    ) -> AudioIOResult<usize>
-    where
-        T: StandardSample + ConvertTo<T> + ConvertFrom<T> + 'static,
-    {
-        StreamedFlacFile::read_frames_into(self, buffer, frame_count)
-    }
-}
+crate::traits::impl_audio_reader!(StreamedFlacFile, audio_info);
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::File, io::BufReader, num::NonZeroUsize, time::Duration};
+    use std::{fs::File, io::BufReader, num::{NonZeroU32, NonZeroUsize}, time::Duration};
 
     use audio_samples::{AudioSamples, nzu, sample_rate, sine_wave};
 
@@ -914,11 +837,12 @@ mod tests {
         assert!(s.bytes_per_frame() > 0);
     }
 
+    #[cfg(feature = "numpy")]
     #[test]
     fn test_streamed_flac_base_info() {
         let s = open_test_flac();
         let info = s.base_info().expect("base_info");
-        assert_eq!(info.file_type, FileType::FLAC);
+        assert_eq!(info.file_type, crate::types::FileType::FLAC);
         assert!(info.sample_rate.get() > 0);
         assert!(info.channels > 0);
         assert!(info.total_samples > 0);
@@ -961,7 +885,7 @@ mod tests {
         s.read_frames_into(&mut buf, nzu!(256)).expect("read");
         assert!(s.current_frame() > 0);
 
-        s.reset().expect("reset");
+        s.seek_to_frame(0).expect("seek to the start");
         assert_eq!(s.current_frame(), 0);
         assert_eq!(s.remaining_frames(), total);
     }
@@ -1024,20 +948,6 @@ mod tests {
         );
 
         std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn test_lib_open_streamed_flac() {
-        let s = crate::open_streamed_flac("resources/test.flac").expect("open_streamed_flac");
-        assert!(s.total_frames() > 0);
-        assert_eq!(s.current_frame(), 0);
-    }
-
-    #[test]
-    fn test_lib_open_streamed_dyn_flac() {
-        let s = crate::open_streamed_dyn("resources/test.flac").expect("open_streamed_dyn");
-        assert!(s.total_frames() > 0);
-        assert_eq!(s.current_frame(), 0);
     }
 
     /// Wraps any `Read` but deliberately does *not* implement `Seek` — proves

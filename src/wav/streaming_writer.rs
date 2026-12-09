@@ -10,9 +10,8 @@ use audio_samples::{AudioSamples, I24, StandardSample};
 
 use crate::{
     WriteSeek,
-    error::{AudioIOError, AudioIOResult},
+    error::{Error, Result},
     fastio::write_interleaved_le,
-    traits::{AudioStreamWrite, AudioStreamWriter},
     types::{ValidatedSampleType, channel_frame_view},
     wav::{FormatCode, WavMetadata},
 };
@@ -40,11 +39,11 @@ use crate::{
 /// # Finalization
 ///
 /// WAV files require header updates with final size information. Always call
-/// [`finalize()`](AudioStreamWriter::finalize) when done writing:
+/// [`finish`](crate::AudioWriter::finish) when done writing:
 ///
 /// ```no_run
+/// use audio_samples_io::AudioWriter;
 /// use audio_samples_io::wav::StreamedWavWriter;
-/// use audio_samples_io::traits::AudioStreamWriter;
 /// use std::fs::File;
 /// use std::io::BufWriter;
 ///
@@ -53,14 +52,14 @@ use crate::{
 ///
 /// // Write audio frames...
 ///
-/// writer.finalize()?; // Updates headers with final sizes
-/// # Ok::<(), audio_samples_io::error::AudioIOError>(())
+/// writer.finish()?; // Updates headers with final sizes
+/// # Ok::<(), audio_samples_io::error::Error>(())
 /// ```
 ///
 /// # Metadata
 ///
 /// [`set_metadata`](Self::set_metadata) adds LIST/INFO tags and cue points. They are written
-/// after the `data` chunk by `finalize()` and counted in the RIFF size, so they can be set at
+/// after the `data` chunk by `finish` and counted in the RIFF size, so they can be set at
 /// any point before then.
 #[derive(Debug)]
 pub struct StreamedWavWriter<W>
@@ -71,8 +70,6 @@ where
     writer: W,
     /// Number of channels
     channels: u16,
-    /// Sample rate in Hz
-    sample_rate: u32,
     /// Target sample type for encoding
     sample_type: ValidatedSampleType,
     /// Bytes per sample in output (kept for potential future use)
@@ -99,32 +96,32 @@ where
     W: WriteSeek,
 {
     /// Create a new streaming WAV writer for 8-bit PCM output.
-    pub fn new_u8(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_u8(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new_with_sample_type(writer, channels, sample_rate, ValidatedSampleType::U8)
     }
 
     /// Create a new streaming WAV writer for 16-bit PCM output.
-    pub fn new_i16(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i16(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new_with_sample_type(writer, channels, sample_rate, ValidatedSampleType::I16)
     }
 
     /// Create a new streaming WAV writer for 24-bit PCM output.
-    pub fn new_i24(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i24(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new_with_sample_type(writer, channels, sample_rate, ValidatedSampleType::I24)
     }
 
     /// Create a new streaming WAV writer for 32-bit PCM output.
-    pub fn new_i32(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_i32(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new_with_sample_type(writer, channels, sample_rate, ValidatedSampleType::I32)
     }
 
     /// Create a new streaming WAV writer for 32-bit float output.
-    pub fn new_f32(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_f32(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new_with_sample_type(writer, channels, sample_rate, ValidatedSampleType::F32)
     }
 
     /// Create a new streaming WAV writer for 64-bit float output.
-    pub fn new_f64(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new_f64(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::new_with_sample_type(writer, channels, sample_rate, ValidatedSampleType::F64)
     }
 
@@ -134,9 +131,9 @@ where
         channels: u16,
         sample_rate: u32,
         sample_type: ValidatedSampleType,
-    ) -> AudioIOResult<Self> {
+    ) -> Result<Self> {
         if channels == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Invalid channel count",
                 "Channel count must be at least 1",
             ));
@@ -173,7 +170,6 @@ where
         Ok(StreamedWavWriter {
             writer,
             channels,
-            sample_rate,
             sample_type,
             bytes_per_sample,
             block_align,
@@ -198,7 +194,7 @@ where
         channels: u16,
         sample_rate: u32,
         sample_type: ValidatedSampleType,
-    ) -> AudioIOResult<()> {
+    ) -> Result<()> {
         let format_code = Self::sample_type_to_format(sample_type);
         let bits_per_sample = sample_type.bits_per_sample();
         let bytes_per_sample = sample_type.bytes_per_sample().get() as u16;
@@ -223,7 +219,7 @@ where
         channels: u16,
         sample_rate: u32,
         sample_type: ValidatedSampleType,
-    ) -> AudioIOResult<()> {
+    ) -> Result<()> {
         let format_code = Self::sample_type_to_format(sample_type);
         let bits_per_sample = sample_type.bits_per_sample();
         let bytes_per_sample = sample_type.bytes_per_sample().get() as u16;
@@ -295,7 +291,7 @@ where
         self.sample_type
     }
 
-    /// Set the LIST/INFO tags and cue points that `finalize()` writes after the audio data.
+    /// Set the LIST/INFO tags and cue points that `finish` writes after the audio data.
     ///
     /// Replaces any metadata set before. An empty [`WavMetadata`] writes nothing, and the file
     /// is then identical to one from a writer that was never given metadata.
@@ -303,11 +299,11 @@ where
     /// # Errors
     ///
     /// Returns an error if the writer is already finalized.
-    pub fn set_metadata(&mut self, metadata: &WavMetadata) -> AudioIOResult<()> {
+    pub fn set_metadata(&mut self, metadata: &WavMetadata) -> Result<()> {
         if self.finalized {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Cannot set metadata on a finalized stream",
-                "Call set_metadata before finalize()",
+                "Call set_metadata before finish",
             ));
         }
         self.metadata = metadata.to_chunk_bytes();
@@ -318,17 +314,17 @@ where
     ///
     /// The caller is responsible for ensuring the bytes are in the correct
     /// format (little-endian, interleaved, matching the configured sample type).
-    pub fn write_raw_bytes(&mut self, bytes: &[u8]) -> AudioIOResult<usize> {
+    pub fn write_raw_bytes(&mut self, bytes: &[u8]) -> Result<usize> {
         if self.finalized {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Cannot write to finalized stream",
-                "Call write_frames before finalize()",
+                "Call write before finish",
             ));
         }
 
         let frame_bytes = self.block_align as usize;
         if !bytes.len().is_multiple_of(frame_bytes) {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Byte count must be a multiple of frame size",
                 format!("Got {} bytes, frame size is {} bytes", bytes.len(), frame_bytes),
             ));
@@ -343,17 +339,16 @@ where
     }
 }
 
-// Implement AudioStreamWriter (object-safe trait)
-impl<W> AudioStreamWriter for StreamedWavWriter<W>
+impl<W> StreamedWavWriter<W>
 where
     W: WriteSeek,
 {
-    fn flush(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn flush_output(&mut self) -> Result<()> {
         self.writer.flush()?;
         Ok(())
     }
 
-    fn finalize(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn finalize(&mut self) -> Result<()> {
         if self.finalized {
             return Ok(()); // Already finalized, idempotent
         }
@@ -375,7 +370,7 @@ where
         let riff_size = 4 + fmt_total_size + 8 + padded_data_size + self.metadata.len() as u64;
 
         if riff_size > u64::from(u32::MAX) {
-            return Err(AudioIOError::unsupported_format(format!(
+            return Err(Error::unsupported_format(format!(
                 "A WAV file holds at most 4 GiB; this one took {riff_size} bytes"
             )));
         }
@@ -407,43 +402,30 @@ where
         Ok(())
     }
 
-    fn is_finalized(&self) -> bool {
-        self.finalized
-    }
-
-    fn frames_written(&self) -> usize {
+    pub(crate) fn frame_count(&self) -> usize {
         self.frames_written
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
     }
 }
 
-// Implement AudioStreamWrite (generic trait)
-impl<W> AudioStreamWrite for StreamedWavWriter<W>
+impl<W> StreamedWavWriter<W>
 where
     W: WriteSeek,
 {
-    fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> AudioIOResult<usize>
+    pub(crate) fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
         if self.finalized {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Cannot write to finalized stream",
-                "Call write_frames before finalize()",
+                "Call write before finish",
             ));
         }
 
         // Validate channel count
         let input_channels = samples.num_channels();
         if input_channels.get() != self.channels as u32 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Channel count mismatch",
                 format!(
                     "Writer configured for {} channels, got {} channels",
@@ -472,7 +454,7 @@ pub(crate) fn write_frames_converted<T, W>(
     samples: &AudioSamples<'_, T>,
     target: ValidatedSampleType,
     file_offset: u64,
-) -> AudioIOResult<usize>
+) -> Result<usize>
 where
     T: StandardSample + 'static,
     W: std::io::Write,
@@ -488,27 +470,11 @@ where
     }
 }
 
-/// Drop implementation to warn if not finalized.
-///
-/// Note: We intentionally don't auto-finalize on drop because:
-/// 1. finalize() can fail, and we can't return errors from drop
-/// 2. Auto-finalize might hide bugs where the user forgot to finalize
-/// 3. The WAV file will be invalid without proper headers anyway
-impl<W> Drop for StreamedWavWriter<W>
-where
-    W: WriteSeek,
-{
-    fn drop(&mut self) {
-        if !self.finalized && self.frames_written > 0 {
-            // Log a warning in debug builds
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "Warning: StreamedWavWriter dropped without calling finalize(). \
-                 The output file may have invalid headers."
-            );
-        }
-    }
-}
+crate::traits::impl_audio_writer!(StreamedWavWriter, crate::WriteSeek, w => {
+    let mut w = w;
+    w.finalize()?;
+    Ok(w.writer)
+});
 
 #[cfg(test)]
 mod tests {
@@ -533,10 +499,9 @@ mod tests {
 
             let frames = writer.write_frames(&samples).expect("Write failed");
             assert_eq!(frames, 1024);
-            assert_eq!(writer.frames_written(), 1024);
+            assert_eq!(writer.frame_count(), 1024);
 
             writer.finalize().expect("Finalize failed");
-            assert!(writer.is_finalized());
         }
 
         // Verify buffer has valid WAV structure (writer is dropped, borrow released)
@@ -560,7 +525,7 @@ mod tests {
         writer.write_frames(&chunk1).expect("Write 1 failed");
         writer.write_frames(&chunk2).expect("Write 2 failed");
 
-        assert_eq!(writer.frames_written(), 1024);
+        assert_eq!(writer.frame_count(), 1024);
 
         writer.finalize().expect("Finalize failed");
     }
@@ -575,7 +540,6 @@ mod tests {
         writer.finalize().expect("First finalize failed");
         writer.finalize().expect("Second finalize should succeed");
 
-        assert!(writer.is_finalized());
     }
 
     #[test]

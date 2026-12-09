@@ -13,10 +13,10 @@ use numpy::{Element, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::prelude::*;
 
 use crate::registry::{Backend, Source};
-use crate::traits::AudioFileMetadata;
+
 use crate::types::ValidatedSampleType;
 use crate::wav::wav_file::WavEncoding;
-use crate::{AudioIOError, AudioIOResult, BaseAudioInfo, FileType};
+use crate::{Error, Result, BaseAudioInfo, FileType, Format};
 
 /// Arrays of at least this many bytes start at the page offset of the file they are read from.
 const PAGE_OFFSET_MATCH_MIN_BYTES: usize = 1024 * 1024;
@@ -127,10 +127,16 @@ fn read_first<'py, 'p>(py: Python<'py>, path: &'p Path) -> std::io::Result<First
     // SAFETY: the read above filled these bytes.
     let prefix = unsafe { std::slice::from_raw_parts(start as *const u8, first) };
     let other = |file| Ok(First::Other(Box::new(Source::from_parts(path, file, prefix))));
-    if !matches!(FileType::from_magic_bytes(prefix), FileType::WAV) {
+    if Format::detect(prefix) != Some(Format::Wav) {
         return other(file);
     }
-    let Ok((info, offset, encoding)) = crate::wav::wav_file::wav_header_from(prefix, &file, len) else {
+    let Ok(crate::wav::wav_file::WavHeader {
+        base: info,
+        offset,
+        encoding,
+        ..
+    }) = crate::wav::wav_file::wav_header_from(prefix, &file, len)
+    else {
         return other(file);
     };
     // Companded and ADPCM samples, and anything odd about the layout, go to the general path.
@@ -192,7 +198,7 @@ fn is_native<T: 'static>(sample_type: audio_samples::SampleType) -> bool {
     }
 }
 
-fn io_err(e: AudioIOError) -> PyErr {
+fn io_err(e: Error) -> PyErr {
     PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string())
 }
 
@@ -278,7 +284,7 @@ where
         if done + read == total {
             Ok(())
         } else {
-            Err(AudioIOError::corrupted_data_simple(
+            Err(Error::corrupted_data_simple(
                 "Truncated WAV data",
                 format!("expected {total} samples, found {}", done + read),
             ))
@@ -375,13 +381,13 @@ where
     let (format, src) = match read_first(py, path) {
         Ok(First::Wav(file, first)) => return first_into_array::<T>(py, &file, first),
         Ok(First::Other(src)) => (src.format(), Ok(*src)),
-        Err(e) => (FileType::from_path(path), Err(e)),
+        Err(e) => (Format::from_path(path), Err(e)),
     };
     #[cfg(not(target_endian = "little"))]
     let (format, src) = crate::registry::open(path);
 
     #[cfg(feature = "flac")]
-    if format == FileType::FLAC
+    if format == Some(Format::Flac)
         && let Ok(src) = &src
         && let Some(result) = read_flac_planar_pyarray::<T>(py, src)
     {
@@ -414,7 +420,7 @@ where
         let len = src.len()?;
         let flac = StreamedFlacFile::new_with_path(src.reader(len), src.path.to_path_buf())?.without_seek_index();
         let info = flac.base_info()?;
-        Ok::<_, AudioIOError>((flac, info, len))
+        Ok::<_, Error>((flac, info, len))
     });
     let (mut flac, info, len) = match opened {
         Ok(v) => v,
@@ -477,23 +483,20 @@ where
 /// The whole file behind `src`, of format `format`, as interleaved samples with its format
 /// information, through the format's backend.
 fn read_interleaved_from<T>(
-    format: FileType,
+    format: Option<Format>,
     src: std::io::Result<Source<'_>>,
-) -> AudioIOResult<(NonEmptyVec<T>, BaseAudioInfo)>
+) -> Result<(NonEmptyVec<T>, BaseAudioInfo)>
 where
     T: StandardSample + 'static,
 {
     crate::registry::dispatch!(format,
         B => B::read_interleaved::<T>(src?),
-        other => Err(AudioIOError::unsupported_format(format!(
-            "Unsupported file format: {other:?}"
-        ))),
     )
 }
 
 /// Read an audio file into an interleaved Vec with its format information.
 #[cfg(test)]
-fn read_interleaved_with_info<P, T>(fp: P) -> AudioIOResult<(NonEmptyVec<T>, BaseAudioInfo)>
+fn read_interleaved_with_info<P, T>(fp: P) -> Result<(NonEmptyVec<T>, BaseAudioInfo)>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,

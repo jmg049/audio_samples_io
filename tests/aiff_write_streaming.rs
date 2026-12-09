@@ -13,8 +13,7 @@ use std::io::Cursor;
 
 use audio_samples::{AudioSamples, AudioTypeConversion, I24, StandardSample, nzu, sample_rate};
 use audio_samples_io::aiff::{StreamedAiffWriter, write_aiff};
-use audio_samples_io::traits::{AudioStreamWrite, AudioStreamWriter};
-use audio_samples_io::{FileType, create_streamed_aiff_writer, read};
+use audio_samples_io::{AudioWriter, FileType, create_streamed_aiff_writer, read};
 
 fn ramp(channels: usize, frames: usize) -> AudioSamples<'static, f64> {
     let data: Vec<f64> = (0..channels * frames)
@@ -45,13 +44,11 @@ where
     while start < frames {
         let len = block.min(frames - start);
         let part = audio.slice_samples(start..start + len).expect("slice").into_owned();
-        assert_eq!(writer.write_frames(&part).expect("write"), len);
+        writer.write(&part).expect("write");
         start += len;
     }
-    assert_eq!(writer.frames_written(), frames);
-    writer.finalize().expect("finalize");
-    writer.finalize().expect("finalize twice");
-    drop(writer);
+    assert_eq!(writer.frames_written(), frames as u64);
+    writer.finish().expect("finish");
 
     assert!(
         streamed == whole,
@@ -80,9 +77,8 @@ fn create_streamed_writes_aiff_from_the_extension() {
 
     let mut writer = audio_samples_io::create_streamed::<_, i16>(&path, 2, 48000).expect("create");
     assert!(matches!(writer, audio_samples_io::StreamedAudioWriter::Aiff(_)));
-    writer.write_frames(&audio).expect("write");
-    writer.finalize().expect("finalize");
-    drop(writer);
+    writer.write(&audio).expect("write");
+    writer.finish().expect("finish");
 
     let back = read::<_, i16>(&path).expect("read back");
     assert_eq!(back.to_interleaved_vec(), audio.to_interleaved_vec());
@@ -96,8 +92,6 @@ fn bad_input_is_refused() {
 
     let mut writer = StreamedAiffWriter::new_f32(Cursor::new(Vec::new()), 2, 48000).expect("create");
     let mono = AudioSamples::<f32>::zeros_mono(nzu!(16), sample_rate!(48000));
-    assert!(writer.write_frames(&mono).is_err(), "channel count must match");
-    writer.finalize().expect("finalize");
-    let stereo = AudioSamples::<f32>::zeros_multi(audio_samples::channels!(2), nzu!(16), sample_rate!(48000));
-    assert!(writer.write_frames(&stereo).is_err(), "no writes after finalize");
+    assert!(writer.write(&mono).is_err(), "channel count must match");
+    writer.finish().expect("finish");
 }

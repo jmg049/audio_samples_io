@@ -14,7 +14,7 @@ use std::io::Cursor;
 
 use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 use audio_samples_io::flac::{CompressionLevel, FlacFile, StreamedFlacFile, write_flac};
-use audio_samples_io::traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioStreamReader};
+use audio_samples_io::traits::{AudioFile, AudioFileRead, AudioReader};
 
 const FRAMES: usize = 10_000;
 const RATE: u32 = 44_100;
@@ -84,7 +84,7 @@ fn streamed_reader_reads_to_the_end_of_the_frames() {
 fn streamed_reader_seeks_by_scanning() {
     let (_, unknown) = fixtures();
     let mut s = StreamedFlacFile::new(Cursor::new(unknown)).expect("open");
-    s.seek_to_frame(7_000).expect("seek inside the stream");
+    s.seek(7_000).expect("seek inside the stream");
     let mut buffer = AudioSamples::<i16>::zeros_multi(channels!(2), nzu!(100), sample_rate!(44100));
     assert_eq!(s.read_frames_into(&mut buffer, nzu!(100)).expect("read"), 100);
     let expected = planar(&audio());
@@ -92,23 +92,21 @@ fn streamed_reader_seeks_by_scanning() {
     assert_eq!(slice[..100], expected[7_000..7_100]);
     assert_eq!(slice[100..], expected[FRAMES + 7_000..FRAMES + 7_100]);
 
-    s.seek_to_frame(0).expect("seek back");
+    s.seek(0).expect("seek back");
     assert_eq!(s.current_frame(), 0);
 
-    let err = s.seek_to_frame(FRAMES + 1).expect_err("seek past the end");
+    let err = s.seek(FRAMES as u64 + 1).expect_err("seek past the end");
     assert!(err.to_string().contains("beyond"), "{err}");
     assert_eq!(s.current_frame(), FRAMES);
     assert_eq!(s.total_frames(), FRAMES);
-    s.seek_to_frame(FRAMES).expect("seek to the end");
+    s.seek(FRAMES as u64).expect("seek to the end");
 }
 
 #[test]
 fn streamed_reader_info_reports_unknown_length() {
     let (_, unknown) = fixtures();
     let s = StreamedFlacFile::new(Cursor::new(unknown)).expect("open");
-    let info = s.base_info().expect("info");
-    assert_eq!(info.total_samples, usize::MAX);
-    assert_eq!(s.total_samples(), usize::MAX);
+    assert_eq!(s.info().frames, None);
 }
 
 #[test]
@@ -122,11 +120,10 @@ fn whole_file_reader_and_info_find_the_length() {
 
     let expected_info = audio_samples_io::info(&known_path).expect("info");
     let info = audio_samples_io::info(&path).expect("info");
-    assert_eq!(info.total_samples, 2 * FRAMES);
-    assert_eq!(info.duration, expected_info.duration);
+    assert_eq!(info.frames, Some(FRAMES as u64));
+    assert_eq!(info.duration(), expected_info.duration());
 
     let file = FlacFile::open(&path).expect("open");
-    assert_eq!(file.samples_per_channel().expect("frames"), FRAMES);
     let read = file.read::<i16>().expect("read");
     assert_eq!(planar(&read), planar(&audio()));
 

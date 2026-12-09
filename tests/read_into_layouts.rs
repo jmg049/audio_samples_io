@@ -11,12 +11,12 @@
     reason = "tests may panic on a failed check"
 )]
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use audio_samples::{AudioSamples, channels, nzu, sample_rate, sine_wave};
-use audio_samples_io::traits::{AudioFile, AudioFileRead, AudioStreamRead, AudioStreamReader};
+use audio_samples_io::traits::{AudioFile, AudioFileRead, AudioReader};
 
 const RATE: u32 = 22_050;
 const FRAMES: usize = 5_000;
@@ -44,13 +44,12 @@ fn mono_file(dir: &Path, name: &str) -> (PathBuf, Vec<f32>) {
 
 /// Reads `stream` to the end through a one-channel `zeros_multi` buffer, the documented
 /// streaming pattern, and returns the samples.
-fn stream_through_multi<S: AudioStreamRead>(stream: &mut S) -> Vec<f32> {
-    let channels = NonZeroU32::new(u32::from(AudioStreamReader::num_channels(stream))).expect("channel count");
-    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(stream)).expect("sample rate");
-    let mut buffer = AudioSamples::<f32>::zeros_multi(channels, BLOCK, rate);
+fn stream_through_multi<S: AudioReader>(stream: &mut S) -> Vec<f32> {
+    let info = stream.info().clone();
+    let mut buffer = AudioSamples::<f32>::zeros_multi(info.channels, BLOCK, info.sample_rate);
     let mut out = Vec::new();
-    while stream.remaining_frames() > 0 {
-        let n = stream.read_frames_into(&mut buffer, BLOCK).expect("read block");
+    while stream.remaining() != Some(0) {
+        let n = stream.read_into(&mut buffer, BLOCK).expect("read block");
         assert!(n > 0);
         assert!(buffer.is_multi_channel(), "the buffer keeps its layout");
         assert_eq!(buffer.num_channels().get(), 1);
@@ -60,13 +59,13 @@ fn stream_through_multi<S: AudioStreamRead>(stream: &mut S) -> Vec<f32> {
 }
 
 /// The stream rejects buffers with another channel count or sample rate without moving.
-fn rejects_mismatched_buffers<S: AudioStreamRead>(stream: &mut S) {
-    let before = stream.current_frame();
+fn rejects_mismatched_buffers<S: AudioReader>(stream: &mut S) {
+    let before = stream.position();
     let mut stereo = AudioSamples::<f32>::zeros_multi(channels!(2), BLOCK, sample_rate!(22050));
-    assert!(stream.read_frames_into(&mut stereo, BLOCK).is_err());
+    assert!(stream.read_into(&mut stereo, BLOCK).is_err());
     let mut other_rate = AudioSamples::<f32>::zeros_mono(BLOCK, sample_rate!(44100));
-    assert!(stream.read_frames_into(&mut other_rate, BLOCK).is_err());
-    assert_eq!(stream.current_frame(), before);
+    assert!(stream.read_into(&mut other_rate, BLOCK).is_err());
+    assert_eq!(stream.position(), before);
     assert!(stereo.to_interleaved_vec().iter().all(|&x| x == 0.0));
 }
 
@@ -172,6 +171,6 @@ fn stereo_file_into_mono_buffer_is_an_error() {
     audio_samples_io::write(&path, &stereo).expect("write");
     let mut stream = audio_samples_io::open_streamed(&path).expect("open");
     let mut mono = AudioSamples::<f32>::zeros_mono(BLOCK, sample_rate!(22050));
-    assert!(stream.read_frames_into(&mut mono, BLOCK).is_err());
+    assert!(stream.read_into(&mut mono, BLOCK).is_err());
     assert_eq!(mono.samples_per_channel(), BLOCK);
 }

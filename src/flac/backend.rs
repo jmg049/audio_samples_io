@@ -5,24 +5,27 @@ use std::io::{BufReader, Write};
 
 use audio_samples::{AudioSamples, ConvertFrom, ConvertTo, traits::StandardSample};
 
-use crate::error::AudioIOResult;
+use crate::error::Result;
 use crate::flac::{CompressionLevel, FlacFile, StreamedFlacFile, StreamedFlacWriter};
 use crate::registry::{Backend, Source};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
-use crate::traits::{AudioFile, AudioFileMetadata, AudioFileRead};
-use crate::types::{BaseAudioInfo, OpenOptions, ValidatedSampleType, WriteOptions};
+use crate::traits::{AudioFile, AudioFileRead};
+use crate::types::{OpenOptions, ValidatedSampleType, WriteOptions};
 use crate::WriteSeek;
 
 /// The FLAC backend.
 pub(crate) struct FlacBackend;
 
 /// A streamed reader over the file behind `src`.
-pub(crate) fn open_buffered(src: Source<'_>) -> AudioIOResult<StreamedFlacFile<BufReader<File>>> {
-    StreamedFlacFile::new_with_path(BufReader::new(src.file), src.path.to_path_buf())
+pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedFlacFile<BufReader<File>>> {
+    let len = src.len()?;
+    let mut flac = StreamedFlacFile::new_with_path(BufReader::new(src.file), src.path.to_path_buf())?;
+    flac.set_bitrate_from_len(len);
+    Ok(flac)
 }
 
 /// A `StreamedFlacWriter` for samples of type `T` at the default compression level.
-pub(crate) fn writer_for_type<T, W>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedFlacWriter<W>>
+pub(crate) fn writer_for_type<T, W>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedFlacWriter<W>>
 where
     T: StandardSample + 'static,
     W: WriteSeek,
@@ -32,23 +35,22 @@ where
 }
 
 impl Backend for FlacBackend {
-    fn info(src: Source<'_>) -> AudioIOResult<BaseAudioInfo> {
+    fn info(src: Source<'_>) -> Result<crate::AudioInfo> {
         let len = src.len()?;
         let mut flac = StreamedFlacFile::new(src.reader(len))?;
         // When STREAMINFO leaves the length out, the end of the file gives it.
         flac.find_length_from_end()?;
-        flac.base_info()
+        flac.set_bitrate_from_len(len);
+        Ok(crate::AudioReader::info(&flac).clone())
     }
 
-    fn native_type(src: Source<'_>) -> AudioIOResult<ValidatedSampleType> {
-        let flac_file = FlacFile::from_file(src.file, src.path.to_path_buf(), OpenOptions::default())?;
-        let info = flac_file.base_info()?;
-        ValidatedSampleType::try_from(info.sample_type).map_err(|_| {
-            crate::AudioIOError::unsupported_format(format!("Unsupported native sample type: {:?}", info.sample_type))
-        })
+    fn native_type(src: Source<'_>) -> Result<ValidatedSampleType> {
+        // STREAMINFO alone: the file is neither mapped nor read further.
+        let len = src.len()?;
+        Ok(crate::AudioReader::info(&StreamedFlacFile::new(src.reader(len))?).sample_type)
     }
 
-    fn read<T>(src: Source<'_>) -> AudioIOResult<AudioSamples<'static, T>>
+    fn read<T>(src: Source<'_>) -> Result<AudioSamples<'static, T>>
     where
         T: StandardSample + 'static,
     {
@@ -57,7 +59,7 @@ impl Backend for FlacBackend {
         Ok(samples.into_owned())
     }
 
-    fn open_file(src: Source<'_>) -> AudioIOResult<Box<dyn AudioFile>> {
+    fn open_file(src: Source<'_>) -> Result<Box<dyn AudioFile>> {
         Ok(Box::new(FlacFile::from_file(
             src.file,
             src.path.to_path_buf(),
@@ -65,11 +67,11 @@ impl Backend for FlacBackend {
         )?))
     }
 
-    fn open_stream(src: Source<'_>) -> AudioIOResult<StreamedAudioReader<BufReader<File>>> {
+    fn open_stream(src: Source<'_>) -> Result<StreamedAudioReader<BufReader<File>>> {
         Ok(StreamedAudioReader::Flac(open_buffered(src)?))
     }
 
-    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> AudioIOResult<()>
+    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
     {
@@ -82,7 +84,7 @@ impl Backend for FlacBackend {
         )
     }
 
-    fn write_file_as<T, U>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> AudioIOResult<()>
+    fn write_file_as<T, U>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + ConvertTo<U> + ConvertFrom<U> + Sync + 'static,
         U: StandardSample + 'static,
@@ -96,7 +98,7 @@ impl Backend for FlacBackend {
         )
     }
 
-    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, _opts: WriteOptions) -> AudioIOResult<()>
+    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, _opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
         W: Write,
@@ -104,7 +106,7 @@ impl Backend for FlacBackend {
         crate::flac::write_flac(writer, audio, CompressionLevel::default())
     }
 
-    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedAudioWriter<W>>
+    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedAudioWriter<W>>
     where
         T: StandardSample + 'static,
         W: WriteSeek,
@@ -117,7 +119,7 @@ impl Backend for FlacBackend {
     }
 
     #[cfg(feature = "numpy")]
-    fn read_interleaved<T>(src: Source<'_>) -> AudioIOResult<(non_empty_slice::NonEmptyVec<T>, BaseAudioInfo)>
+    fn read_interleaved<T>(src: Source<'_>) -> Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
     where
         T: StandardSample + 'static,
     {

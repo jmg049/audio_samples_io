@@ -7,19 +7,18 @@ use ruopus::ogg::OggOpusStreamEncoder;
 
 use super::{DEFAULT_BITRATE, check_channels, check_rate, encode_options, interleave_f32, opus_error};
 use crate::{
-    error::{AudioIOError, AudioIOResult},
-    traits::{AudioStreamWrite, AudioStreamWriter},
+    error::{Error, Result},
 };
 
 /// Encodes audio to an Ogg Opus file a block of frames at a time, to any `Write`.
 ///
 /// It needs no `Seek`, so it can write to a pipe or a socket. The headers are written when it
 /// is made, each full Ogg page as soon as it fills, and the last page by
-/// [`finalize`](AudioStreamWriter::finalize). The file decodes back to exactly the number of
+/// [`finish`](crate::AudioWriter::finish). The file decodes back to exactly the number of
 /// frames written.
 ///
 /// It takes audio at 8, 12, 16, 24 or 48 kHz with one or two channels, coded at that rate; see the [module docs](super).
-/// [`flush`](AudioStreamWriter::flush) writes out any page bytes left from a failed write and
+/// [`flush`](crate::AudioWriter::flush) writes out any page bytes left from a failed write and
 /// flushes the writer. It does not end the page being filled or encode a partial 20 ms frame,
 /// so the file is the same whether or not flushes are made.
 pub struct StreamedOpusWriter<W>
@@ -60,7 +59,7 @@ where
     ///
     /// Returns an error if `sample_rate` is not 8000, 12000, 16000, 24000 or 48000 (resample first), if `channels` is not 1
     /// or 2, or if writing fails.
-    pub fn new(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<Self> {
+    pub fn new(writer: W, channels: u16, sample_rate: u32) -> Result<Self> {
         Self::with_bitrate(writer, channels, sample_rate, DEFAULT_BITRATE)
     }
 
@@ -69,7 +68,7 @@ where
     /// # Errors
     ///
     /// As [`new`](Self::new).
-    pub fn with_bitrate(writer: W, channels: u16, sample_rate: u32, bitrate: u32) -> AudioIOResult<Self> {
+    pub fn with_bitrate(writer: W, channels: u16, sample_rate: u32, bitrate: u32) -> Result<Self> {
         let sample_rate = check_rate(sample_rate)?;
         let channels = check_channels(u32::from(channels))?;
         let encoder = OggOpusStreamEncoder::new(writer, usize::from(channels), &encode_options(bitrate, sample_rate))
@@ -84,59 +83,40 @@ where
     }
 }
 
-impl<W> AudioStreamWriter for StreamedOpusWriter<W>
+impl<W> StreamedOpusWriter<W>
 where
     W: Write,
 {
     /// Flushes the writer. After `finalize`, which flushes it, this does nothing.
-    fn flush(&mut self) -> AudioIOResult<()> {
+    pub(crate) fn flush_output(&mut self) -> Result<()> {
         match self.encoder.as_mut() {
             Some(encoder) => encoder.flush().map_err(opus_error),
             None => Ok(()),
         }
     }
 
-    fn finalize(&mut self) -> AudioIOResult<()> {
-        if let Some(encoder) = self.encoder.take() {
-            encoder.finish().map_err(opus_error)?;
-        }
-        Ok(())
-    }
-
-    fn is_finalized(&self) -> bool {
-        self.encoder.is_none()
-    }
-
-    fn frames_written(&self) -> usize {
+    pub(crate) fn frame_count(&self) -> usize {
         self.frames_written
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
     }
 }
 
-impl<W> AudioStreamWrite for StreamedOpusWriter<W>
+impl<W> StreamedOpusWriter<W>
 where
     W: Write,
 {
     /// Encodes `samples`, which must have the writer's sample rate and channel count.
-    fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> AudioIOResult<usize>
+    pub(crate) fn write_frames<T>(&mut self, samples: &AudioSamples<'_, T>) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
         let Some(encoder) = self.encoder.as_mut() else {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Cannot write to finalized stream",
-                "Call write_frames before finalize()",
+                "Call write before finish",
             ));
         };
         if samples.num_channels().get() != u32::from(self.channels) {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Channel count mismatch",
                 format!(
                     "Writer configured for {} channels, got {} channels",
@@ -146,7 +126,7 @@ where
             ));
         }
         if samples.sample_rate().get() != self.sample_rate {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Sample rate mismatch",
                 format!(
                     "Writer configured for {} Hz, got {} Hz",
@@ -177,3 +157,11 @@ where
         }
     }
 }
+
+crate::traits::impl_audio_writer!(StreamedOpusWriter, std::io::Write, w => {
+    let mut w = w;
+    match w.encoder.take() {
+        Some(encoder) => encoder.finish().map_err(crate::opus::opus_error),
+        None => Err(crate::Error::invalid_input("the Opus writer has finished")),
+    }
+});

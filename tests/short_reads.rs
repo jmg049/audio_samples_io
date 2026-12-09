@@ -391,10 +391,7 @@ mod aiff {
             let mut s = StreamedAiffFile::new(file).expect("open");
             assert!(read_all!(s, I24, 2, chunk) == expected, "chunk {chunk}");
         }
-        assert_eq!(
-            audio_samples_io::open_streamed_dyn(&path).expect("open").total_frames(),
-            FRAMES
-        );
+        assert_eq!(audio_samples_io::info(&path).expect("info").frames, Some(FRAMES as u64));
     }
 
     #[test]
@@ -438,7 +435,7 @@ mod aiff {
 mod flac {
     use super::*;
     use audio_samples_io::flac::StreamedFlacFile;
-    use audio_samples_io::traits::AudioStreamReader;
+    use audio_samples_io::traits::AudioReader;
 
     #[test]
     fn every_type_and_layout() {
@@ -504,7 +501,7 @@ mod flac {
         let next = counting.reads + 1;
         let mut s = StreamedFlacFile::new(Short::failing(&bytes, 4099, next)).expect("open");
         s.read_frames_into(&mut buffer, nzu!(10_000)).expect("read");
-        assert!(s.seek_to_frame(150_000).is_err());
+        assert!(s.seek(150_000).is_err());
         assert_eq!(s.current_frame(), 10_000);
         let mut out: Vec<i16> = Vec::new();
         loop {

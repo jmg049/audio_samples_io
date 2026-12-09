@@ -11,7 +11,7 @@
 
 use std::io::Write;
 
-use crate::error::{AudioIOError, AudioIOResult};
+use crate::error::{Error, Result};
 use crate::types::ValidatedSampleType;
 use crate::wav::FormatCode;
 
@@ -24,14 +24,14 @@ pub(crate) fn block_align_and_byte_rate(
     channels: u16,
     bytes_per_sample: u16,
     sample_rate: u32,
-) -> AudioIOResult<(u16, u32)> {
+) -> Result<(u16, u32)> {
     let block_align = u16::try_from(u32::from(channels) * u32::from(bytes_per_sample));
     let byte_rate = block_align
         .ok()
         .and_then(|b| u32::try_from(u64::from(b) * u64::from(sample_rate)).ok());
     match (block_align, byte_rate) {
         (Ok(block_align), Some(byte_rate)) => Ok((block_align, byte_rate)),
-        _ => Err(AudioIOError::unsupported_format(format!(
+        _ => Err(Error::unsupported_format(format!(
             "A WAV fmt chunk cannot describe {channels} channels of {bytes_per_sample} bytes at {sample_rate} Hz: \
              the frame size or byte rate is too large"
         ))),
@@ -39,9 +39,9 @@ pub(crate) fn block_align_and_byte_rate(
 }
 
 /// The audio's channel count as the 16-bit field of a WAV fmt chunk.
-pub(crate) fn wav_channels(channels: u32) -> AudioIOResult<u16> {
+pub(crate) fn wav_channels(channels: u32) -> Result<u16> {
     u16::try_from(channels).map_err(|_| {
-        AudioIOError::unsupported_format(format!(
+        Error::unsupported_format(format!(
             "A WAV file holds at most 65535 channels; the audio has {channels}"
         ))
     })
@@ -119,7 +119,7 @@ fn write_fmt_chunk<W: Write>(
     channels: u16,
     sample_rate: u32,
     sample_type: ValidatedSampleType,
-) -> AudioIOResult<()> {
+) -> Result<()> {
     let bits = sample_type.bits_per_sample().get() as u16;
     let bytes = sample_type.bytes_per_sample().get() as u16;
     let (block_align, byte_rate) = block_align_and_byte_rate(channels, bytes, sample_rate)?;
@@ -164,13 +164,13 @@ pub fn build_wav_header(
     sample_rate: u32,
     sample_type: ValidatedSampleType,
     total_frames: usize,
-) -> AudioIOResult<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let data_size = wav_data_len(channels, sample_type, total_frames);
     let padded = data_size.saturating_add(data_size & 1);
     let fmt_total = 8 + fmt_body_len(channels, sample_type);
     let file_size = padded.saturating_add(4 + fmt_total + 8);
     if file_size > u32::MAX as usize {
-        return Err(AudioIOError::unsupported_format(format!(
+        return Err(Error::unsupported_format(format!(
             "A WAV file holds at most 4 GiB; {total_frames} frames of {channels} channels would take more"
         )));
     }
@@ -196,7 +196,7 @@ pub fn build_wav_header_infinite(
     channels: u16,
     sample_rate: u32,
     sample_type: ValidatedSampleType,
-) -> AudioIOResult<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let mut header = Vec::with_capacity(wav_header_len(channels, sample_type));
     header.extend_from_slice(b"RIFF");
     header.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());

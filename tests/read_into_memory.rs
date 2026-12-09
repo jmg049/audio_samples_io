@@ -1,4 +1,4 @@
-//! `read_frames_into` writes into the buffer's own memory. A full read, a short last read and
+//! `AudioReader::read_into` writes into the buffer's own memory. A full read, a short last read and
 //! another full read all leave the buffer's samples where they were, in every format, and give
 //! the same samples as a whole-file read.
 
@@ -15,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::Path;
 
 use audio_samples::{AudioSamples, nzu};
-use audio_samples_io::traits::{AudioStreamRead, AudioStreamReader};
+use audio_samples_io::traits::AudioReader;
 
 const RATE: u32 = 48_000;
 /// Two full blocks and a short one.
@@ -44,7 +44,7 @@ fn check(path: &Path, channels: usize) {
     let whole: AudioSamples<'static, f32> = audio_samples_io::read(path).expect("read");
     let len = whole.samples_per_channel().get();
     let mut stream = audio_samples_io::open_streamed_any(path).expect("open");
-    let rate = NonZeroU32::new(AudioStreamReader::sample_rate(&stream)).expect("rate");
+    let rate = stream.info().sample_rate;
     let mut buffer = if channels == 1 {
         AudioSamples::<f32>::zeros_mono(BLOCK, rate)
     } else {
@@ -56,7 +56,7 @@ fn check(path: &Path, channels: usize) {
     // Full, full, short: the samples stay in place and match the whole-file read.
     let mut start = 0;
     while start < len {
-        let n = stream.read_frames_into(&mut buffer, BLOCK).expect("read");
+        let n = stream.read_into(&mut buffer, BLOCK).expect("read");
         assert_eq!(n, BLOCK.get().min(len - start), "{name}");
         assert_eq!(buffer.samples_per_channel().get(), n, "{name}");
         assert_eq!(
@@ -75,8 +75,8 @@ fn check(path: &Path, channels: usize) {
     assert!(!len.is_multiple_of(BLOCK.get()), "the last read is short");
 
     // Back to a full read after the short one.
-    stream.seek_to_frame(0).expect("seek");
-    assert_eq!(stream.read_frames_into(&mut buffer, BLOCK).expect("read"), BLOCK.get());
+    stream.seek(0).expect("seek");
+    assert_eq!(stream.read_into(&mut buffer, BLOCK).expect("read"), BLOCK.get());
     assert_eq!(buffer.samples_per_channel(), BLOCK);
     assert_eq!(
         data_ptr(&buffer),

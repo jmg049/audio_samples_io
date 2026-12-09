@@ -25,7 +25,7 @@
 //!
 //! let flac = FlacFile::open("audio.flac")?;
 //! let samples = flac.read::<f32>()?;
-//! # Ok::<(), audio_samples_io::error::AudioIOError>(())
+//! # Ok::<(), audio_samples_io::error::Error>(())
 //! ```
 
 pub(crate) mod backend;

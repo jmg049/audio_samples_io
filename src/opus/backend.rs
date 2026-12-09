@@ -5,24 +5,48 @@ use std::io::{BufReader, BufWriter, Read, Write};
 
 use audio_samples::{AudioSamples, traits::StandardSample};
 
-use crate::error::AudioIOResult;
+use crate::error::Result;
 use crate::opus::{DEFAULT_BITRATE, OpusFile, StreamedOpusFile, StreamedOpusWriter, write_opus};
 use crate::registry::{Backend, Source};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
-use crate::traits::{AudioFile, AudioFileMetadata, AudioFileRead};
-use crate::types::{BaseAudioInfo, ValidatedSampleType, WriteOptions};
+use crate::traits::{AudioFile, AudioFileRead};
+use crate::types::{ValidatedSampleType, WriteOptions};
 use crate::WriteSeek;
 
 /// The Ogg Opus backend.
 pub(crate) struct OpusBackend;
 
+/// An error unless the Ogg file behind `src` holds Opus, the one Ogg codec read here.
+fn require_opus(src: &Source<'_>) -> Result<()> {
+    // The first page of an Ogg Opus file holds one packet, `OpusHead`, after the 27-byte page
+    // header and the 1-byte segment table.
+    match src.head().get(28..36) {
+        Some(b"OpusHead") => Ok(()),
+        _ if src.head().starts_with(b"OggS") => {
+            let codec = match src.head().get(29..35) {
+                Some(b"vorbis") => "Vorbis",
+                Some(b"FLAC\x01\x00") | Some(b"FLAC\x01\x01") => "FLAC",
+                _ => "a codec other than Opus",
+            };
+            Err(crate::Error::unsupported(
+                Some(crate::Format::Ogg),
+                format!("this Ogg file holds {codec}; only Ogg Opus is read"),
+            ))
+        },
+        // Not Ogg at all: the Opus parser reports what is wrong.
+        _ => Ok(()),
+    }
+}
+
 /// A streamed reader over the file behind `src`.
-pub(crate) fn open_buffered(src: Source<'_>) -> AudioIOResult<StreamedOpusFile<BufReader<File>>> {
+pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedOpusFile<BufReader<File>>> {
+    require_opus(&src)?;
     StreamedOpusFile::new_with_path(BufReader::new(src.file), src.path.to_path_buf())
 }
 
 /// The whole file behind `src`, read into memory.
-fn load(mut src: Source<'_>) -> AudioIOResult<OpusFile> {
+fn load(mut src: Source<'_>) -> Result<OpusFile> {
+    require_opus(&src)?;
     let len = usize::try_from(src.len()?).unwrap_or(0);
     let mut data = Vec::with_capacity(len);
     src.file.read_to_end(&mut data)?;
@@ -30,17 +54,18 @@ fn load(mut src: Source<'_>) -> AudioIOResult<OpusFile> {
 }
 
 impl Backend for OpusBackend {
-    fn info(src: Source<'_>) -> AudioIOResult<BaseAudioInfo> {
+    fn info(src: Source<'_>) -> Result<crate::AudioInfo> {
         // The headers and the last page only.
-        open_buffered(src)?.base_info()
+        Ok(crate::AudioReader::info(&open_buffered(src)?).clone())
     }
 
-    fn native_type(_src: Source<'_>) -> AudioIOResult<ValidatedSampleType> {
+    fn native_type(src: Source<'_>) -> Result<ValidatedSampleType> {
+        require_opus(&src)?;
         // Opus decodes to f32.
         Ok(ValidatedSampleType::F32)
     }
 
-    fn read<T>(src: Source<'_>) -> AudioIOResult<AudioSamples<'static, T>>
+    fn read<T>(src: Source<'_>) -> Result<AudioSamples<'static, T>>
     where
         T: StandardSample + 'static,
     {
@@ -49,15 +74,15 @@ impl Backend for OpusBackend {
         Ok(samples.into_owned())
     }
 
-    fn open_file(src: Source<'_>) -> AudioIOResult<Box<dyn AudioFile>> {
+    fn open_file(src: Source<'_>) -> Result<Box<dyn AudioFile>> {
         Ok(Box::new(load(src)?))
     }
 
-    fn open_stream(src: Source<'_>) -> AudioIOResult<StreamedAudioReader<BufReader<File>>> {
+    fn open_stream(src: Source<'_>) -> Result<StreamedAudioReader<BufReader<File>>> {
         Ok(StreamedAudioReader::Opus(open_buffered(src)?))
     }
 
-    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> AudioIOResult<()>
+    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
     {
@@ -68,7 +93,7 @@ impl Backend for OpusBackend {
         )
     }
 
-    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, _opts: WriteOptions) -> AudioIOResult<()>
+    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, _opts: WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
         W: Write,
@@ -76,7 +101,7 @@ impl Backend for OpusBackend {
         write_opus(writer, audio, DEFAULT_BITRATE)
     }
 
-    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedAudioWriter<W>>
+    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedAudioWriter<W>>
     where
         T: StandardSample + 'static,
         W: WriteSeek,
@@ -89,7 +114,7 @@ impl Backend for OpusBackend {
     }
 
     #[cfg(feature = "numpy")]
-    fn read_interleaved<T>(src: Source<'_>) -> AudioIOResult<(non_empty_slice::NonEmptyVec<T>, BaseAudioInfo)>
+    fn read_interleaved<T>(src: Source<'_>) -> Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
     where
         T: StandardSample + 'static,
     {

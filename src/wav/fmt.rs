@@ -421,6 +421,69 @@ impl Display for FmtChunk<'_> {
     }
 }
 
+
+impl FmtChunk<'_> {
+    /// The [`AudioInfo`](crate::AudioInfo) of a file with this `fmt ` chunk, `frames` frames long.
+    pub(crate) fn audio_info(
+        &self,
+        sample_type: ValidatedSampleType,
+        frames: Option<u64>,
+        rf64: bool,
+    ) -> crate::error::Result<crate::AudioInfo> {
+        use crate::{AudioInfo, ChannelLayout, Codec, Format, FormatDetails, WavDetails};
+
+        let code = self.subformat_code().unwrap_or(self.format_code());
+        let codec = match code {
+            FormatCode::IeeeFloat => Codec::Float,
+            FormatCode::ALaw => Codec::ALaw,
+            FormatCode::MuLaw => Codec::MuLaw,
+            FormatCode::ImaAdpcm => Codec::ImaAdpcm,
+            FormatCode::MsAdpcm => Codec::MsAdpcm,
+            _ => Codec::Pcm,
+        };
+        let channels = std::num::NonZeroU32::new(u32::from(self.channels()))
+            .ok_or_else(|| crate::Error::malformed(Some(crate::Format::Wav), "the fmt chunk gives no channels"))?;
+        let sample_rate = std::num::NonZeroU32::new(self.sample_rate())
+            .ok_or_else(|| crate::Error::malformed(Some(crate::Format::Wav), "the fmt chunk gives a rate of 0"))?;
+        // WAVEFORMATEXTENSIBLE: wValidBitsPerSample at 18, dwChannelMask at 20.
+        let (valid_bits, mask) = match self.extended_bytes() {
+            Some(ext) => (
+                u16::from_le_bytes([ext[2], ext[3]]),
+                u32::from_le_bytes([ext[4], ext[5], ext[6], ext[7]]),
+            ),
+            None => (0, 0),
+        };
+        let channel_layout = if mask != 0 && mask.count_ones() == channels.get() {
+            Some(ChannelLayout::from_mask(mask))
+        } else {
+            ChannelLayout::default_for(channels.get())
+        };
+        let bits_per_sample = matches!(codec, Codec::Pcm | Codec::Float).then(|| {
+            if valid_bits != 0 && valid_bits <= self.bits_per_sample() {
+                valid_bits
+            } else {
+                self.bits_per_sample()
+            }
+        });
+        Ok(AudioInfo {
+            format: Format::Wav,
+            codec,
+            sample_rate,
+            channels,
+            channel_layout,
+            frames,
+            sample_type,
+            bits_per_sample,
+            bitrate: self.byte_rate().checked_mul(8),
+            details: FormatDetails::Wav(WavDetails {
+                format_tag: code.as_u16(),
+                block_align: self.block_align(),
+                rf64,
+            }),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

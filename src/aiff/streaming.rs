@@ -16,7 +16,6 @@ use std::{
     io::SeekFrom,
     num::{NonZeroU32, NonZeroUsize},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use audio_samples::{AudioSamples, traits::StandardSample};
@@ -24,13 +23,12 @@ use audio_samples::{AudioSamples, traits::StandardSample};
 use crate::{
     ReadSeek,
     aiff::aiff_file::{
-        AiffFileInfo, SoundEncoding, be_u16, be_u32, check_frame_size, decode_sample_be, resolve_encoding,
+        SoundEncoding, be_u16, be_u32, check_frame_size, decode_sample_be, resolve_encoding,
     },
     aiff::extended::decode_extended,
-    error::{AudioIOError, AudioIOResult, ErrorPosition, bytes_at},
+    error::{Error, Result, ErrorPosition, bytes_at},
     fastio::{extend_header, read_whole_frames},
-    traits::{AudioFileMetadata, AudioInfoMarker, AudioStreamRead, AudioStreamReader},
-    types::{BaseAudioInfo, FileType, ValidatedSampleType},
+    types::ValidatedSampleType,
 };
 
 /// A streaming AIFF/AIFF-C reader that reads sound data on-demand.
@@ -45,7 +43,6 @@ use crate::{
 ///
 /// ```no_run
 /// use audio_samples_io::aiff::StreamedAiffFile;
-/// use audio_samples_io::traits::AudioStreamReader;
 /// use audio_samples::{AudioSamples, nzu};
 /// use std::fs::File;
 /// use std::io::BufReader;
@@ -65,13 +62,11 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct StreamedAiffFile<R> {
+    /// What `AudioReader::info` reports.
+    audio_info: crate::AudioInfo,
     reader: R,
     file_path: PathBuf,
-    form_type: [u8; 4],
-    compression: [u8; 4],
-    available_chunks: Vec<[u8; 4]>,
     channels: u16,
-    bits_per_sample: u16,
     sample_rate: NonZeroU32,
     sample_type: ValidatedSampleType,
     encoding: SoundEncoding,
@@ -93,7 +88,6 @@ pub struct StreamedAiffFile<R> {
 struct AiffHeaderParse {
     form_type: [u8; 4],
     compression: [u8; 4],
-    available_chunks: Vec<[u8; 4]>,
     channels: u16,
     num_frames: usize,
     bits_per_sample: u16,
@@ -113,10 +107,10 @@ struct AiffHeaderParse {
 /// Parse the FORM/COMM header and locate (but do not read) SSND's sample data.
 /// Shared by both the `Read + Seek` and `Read`-only construction paths.
 #[deny(clippy::indexing_slicing)]
-fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHeaderParse> {
+fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> Result<AiffHeaderParse> {
     let mut header_buf = Vec::new();
     if !extend_header(reader, &mut header_buf, 12)? {
-        return Err(AudioIOError::corrupted_data(
+        return Err(Error::corrupted_data(
             "File too small to be a valid AIFF file",
             format!("Read {} bytes", header_buf.len()),
             ErrorPosition::new(0).with_description("start of file"),
@@ -124,7 +118,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
     }
     let form_id: [u8; 4] = bytes_at(&header_buf, 0, "FORM id")?;
     if &form_id != b"FORM" {
-        return Err(AudioIOError::corrupted_data(
+        return Err(Error::corrupted_data(
             "Data does not start with FORM header",
             format!("Found: {form_id:?}"),
             ErrorPosition::new(0).with_description("FORM header at file start"),
@@ -133,7 +127,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
     let form_type: [u8; 4] = bytes_at(&header_buf, 8, "FORM type")?;
     let is_aifc = &form_type == b"AIFC";
     if &form_type != b"AIFF" && !is_aifc {
-        return Err(AudioIOError::corrupted_data(
+        return Err(Error::corrupted_data(
             "FORM type is not AIFF or AIFC",
             format!("Found: {form_type:?}"),
             ErrorPosition::new(8).with_description("FORM type"),
@@ -159,7 +153,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
         if &id == b"COMM" {
             let comm_end = body_start.saturating_add(declared.max(18));
             if !extend_header(reader, &mut header_buf, comm_end)? {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "Unexpected EOF reading COMM chunk",
                     format!("Need {} bytes, have {}", comm_end, header_buf.len()),
                     ErrorPosition::new(body_start),
@@ -167,7 +161,7 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
             }
 
             if declared < 18 {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "COMM chunk too small",
                     format!("Expected at least 18 bytes, found {declared}"),
                     ErrorPosition::new(body_start).with_description("COMM chunk body"),
@@ -187,14 +181,14 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
         } else if &id == b"SSND" {
             let ssnd_header_end = body_start + 8;
             if !extend_header(reader, &mut header_buf, ssnd_header_end)? {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "Unexpected EOF reading SSND chunk",
                     format!("Need {ssnd_header_end} bytes, have {}", header_buf.len()),
                     ErrorPosition::new(body_start),
                 ));
             }
             if declared < 8 {
-                return Err(AudioIOError::corrupted_data(
+                return Err(Error::corrupted_data(
                     "SSND chunk too small",
                     format!("Expected at least 8 bytes, found {declared}"),
                     ErrorPosition::new(body_start).with_description("SSND chunk body"),
@@ -217,14 +211,14 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
     }
 
     let (channels, num_frames, bits_per_sample, rate, compression) = comm.ok_or_else(|| {
-        AudioIOError::corrupted_data(
+        Error::corrupted_data(
             "COMM chunk not found in AIFF file",
             format!("Found chunks: {available_chunks:?}"),
             ErrorPosition::new(12).with_description("chunk data section"),
         )
     })?;
     let sound_data_offset = sound_data_offset.ok_or_else(|| {
-        AudioIOError::corrupted_data(
+        Error::corrupted_data(
             "SSND chunk not found in AIFF file",
             format!("Found chunks: {available_chunks:?}"),
             ErrorPosition::new(12).with_description("chunk data section"),
@@ -232,13 +226,13 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
     })?;
 
     if channels == 0 {
-        return Err(AudioIOError::corrupted_data_simple(
+        return Err(Error::corrupted_data_simple(
             "Invalid channel count",
             "COMM declares zero channels",
         ));
     }
     let sample_rate = NonZeroU32::new(rate.round() as u32).ok_or_else(|| {
-        AudioIOError::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz"))
+        Error::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz"))
     })?;
 
     let (encoding, sample_type) = resolve_encoding(&compression, bits_per_sample)?;
@@ -252,7 +246,6 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> AudioIOResult<AiffHead
     Ok(AiffHeaderParse {
         form_type,
         compression,
-        available_chunks,
         channels,
         num_frames,
         bits_per_sample,
@@ -278,7 +271,7 @@ where
     ///
     /// Returns an error if the source is not a valid AIFF/AIFF-C stream, the
     /// `COMM`/`SSND` chunks are missing, or the compression code is unsupported.
-    pub fn new(reader: R) -> AudioIOResult<Self> {
+    pub fn new(reader: R) -> Result<Self> {
         Self::new_with_path(reader, PathBuf::from("<stream>"))
     }
 
@@ -286,7 +279,7 @@ where
     ///
     /// The path is used for error messages and metadata; the reader is the actual
     /// data source.
-    pub fn new_with_path(mut reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
+    pub fn new_with_path(mut reader: R, file_path: PathBuf) -> Result<Self> {
         let parsed = parse_aiff_header(&mut reader)?;
 
         // Clamp the frame count to the bytes actually present, tolerating a
@@ -305,14 +298,20 @@ where
         // buffered (and discarded, via `parsed.overshoot`) bytes past it.
         reader.seek(SeekFrom::Start(parsed.sound_data_offset))?;
 
+        let audio_info = crate::aiff::audio_info(
+            parsed.channels,
+            parsed.sample_rate,
+            parsed.sample_type,
+            parsed.bits_per_sample,
+            total_frames,
+            parsed.form_type,
+            parsed.compression,
+        )?;
         Ok(StreamedAiffFile {
+            audio_info,
             reader,
             file_path,
-            form_type: parsed.form_type,
-            compression: parsed.compression,
-            available_chunks: parsed.available_chunks,
             channels: parsed.channels,
-            bits_per_sample: parsed.bits_per_sample,
             sample_rate: parsed.sample_rate,
             sample_type: parsed.sample_type,
             encoding: parsed.encoding,
@@ -329,9 +328,9 @@ where
     /// # Errors
     ///
     /// Returns an error if the frame is beyond the end of the stream or seek fails.
-    pub fn seek_to_frame(&mut self, frame: usize) -> AudioIOResult<()> {
+    pub fn seek_to_frame(&mut self, frame: usize) -> Result<()> {
         if frame > self.total_frames {
-            return Err(AudioIOError::SeekError(format!(
+            return Err(Error::seek_error(format!(
                 "Frame {} is beyond end of file (total frames: {})",
                 frame, self.total_frames
             )));
@@ -346,7 +345,7 @@ where
     }
 
     /// Reset to the beginning of the sound data.
-    pub fn reset(&mut self) -> AudioIOResult<()> {
+    pub fn reset(&mut self) -> Result<()> {
         self.seek_to_frame(0)
     }
 }
@@ -360,15 +359,14 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
     /// size is trusted as-is, relying on the underlying `Read` reaching real
     /// EOF to end the stream if it's wrong.
     /// [`seek_to_frame`](StreamedAiffFile::seek_to_frame)/[`reset`](StreamedAiffFile::reset)
-    /// (and so the [`AudioStreamReader`]/[`AudioStreamRead`] trait impls) are
-    /// unavailable — they require `R: Seek`.
-    pub fn new_forward_only(reader: R) -> AudioIOResult<Self> {
+    /// (and so [`AudioReader`](crate::AudioReader)) are unavailable: they require `R: Seek`.
+    pub fn new_forward_only(reader: R) -> Result<Self> {
         Self::new_forward_only_with_path(reader, PathBuf::from("<stream>"))
     }
 
     /// [`new_forward_only`](Self::new_forward_only) with an associated path
     /// for error messages and metadata.
-    pub fn new_forward_only_with_path(mut reader: R, file_path: PathBuf) -> AudioIOResult<Self> {
+    pub fn new_forward_only_with_path(mut reader: R, file_path: PathBuf) -> Result<Self> {
         let parsed = parse_aiff_header(&mut reader)?;
 
         let bytes_per_sample = parsed.sample_type.bytes_per_sample().get();
@@ -378,14 +376,20 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
             None => parsed.num_frames,
         };
 
+        let audio_info = crate::aiff::audio_info(
+            parsed.channels,
+            parsed.sample_rate,
+            parsed.sample_type,
+            parsed.bits_per_sample,
+            total_frames,
+            parsed.form_type,
+            parsed.compression,
+        )?;
         Ok(StreamedAiffFile {
+            audio_info,
             reader,
             file_path,
-            form_type: parsed.form_type,
-            compression: parsed.compression,
-            available_chunks: parsed.available_chunks,
             channels: parsed.channels,
-            bits_per_sample: parsed.bits_per_sample,
             sample_rate: parsed.sample_rate,
             sample_type: parsed.sample_type,
             encoding: parsed.encoding,
@@ -439,7 +443,7 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
     }
 
     /// Fill `buf` with whole frames; see [`read_whole_frames`].
-    fn read_bytes(&mut self, buf: &mut [u8]) -> AudioIOResult<usize> {
+    fn read_bytes(&mut self, buf: &mut [u8]) -> Result<usize> {
         let frame_bytes = self.bytes_per_frame();
         Ok(read_whole_frames(
             &mut self.reader,
@@ -453,7 +457,7 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
     ///
     /// Returns the actual number of frames read (may be less at end of stream). The
     /// buffer must have the file's channel count and sample rate, and keeps its layout
-    /// (see [`AudioStreamRead::read_frames_into`]).
+    /// (see [`AudioReader::read_into`](crate::AudioReader::read_into)).
     ///
     /// # Errors
     ///
@@ -463,7 +467,7 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
         &mut self,
         buffer: &mut AudioSamples<'_, T>,
         frame_count: NonZeroUsize,
-    ) -> AudioIOResult<usize>
+    ) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -507,7 +511,7 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
             }
         };
         let frames = NonZeroUsize::new(frames_read)
-            .ok_or_else(|| AudioIOError::corrupted_data_simple("Read failed", "no frames"))?;
+            .ok_or_else(|| Error::corrupted_data_simple("Read failed", "no frames"))?;
         match crate::traits::planar_slice_for(buffer, frames) {
             Some(out) => decode(out),
             None => {
@@ -522,132 +526,11 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
     }
 }
 
-impl<R: std::io::Read> AudioFileMetadata for StreamedAiffFile<R> {
-    fn open_metadata<P: AsRef<Path>>(_path: P) -> AudioIOResult<Self>
-    where
-        Self: Sized,
-    {
-        Err(AudioIOError::corrupted_data_simple(
-            "StreamedAiffFile requires a reader",
-            "Use StreamedAiffFile::new() instead",
-        ))
-    }
-
-    fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
-        let bytes_per_sample = self.sample_type.bytes_per_sample().get() as u16;
-        // `check_frame_size` proved at parse time that neither product overflows.
-        let block_align = self.channels * bytes_per_sample;
-        let byte_rate = self.sample_rate.get() * block_align as u32;
-        let duration = Duration::from_secs_f64(self.total_frames as f64 / self.sample_rate.get() as f64);
-
-        Ok(BaseAudioInfo::new(
-            self.sample_rate,
-            self.channels,
-            self.bits_per_sample,
-            bytes_per_sample,
-            byte_rate,
-            block_align,
-            self.total_frames.saturating_mul(self.channels as usize),
-            duration,
-            FileType::AIFF,
-            self.sample_type.into(),
-        ))
-    }
-
-    fn specific_info(&self) -> impl AudioInfoMarker {
-        AiffFileInfo {
-            form_type: self.form_type,
-            compression: self.compression,
-            available_chunks: self.available_chunks.clone(),
-        }
-    }
-
-    fn file_type(&self) -> FileType {
-        FileType::AIFF
-    }
-
-    fn file_path(&self) -> &Path {
+impl<R: std::io::Read> StreamedAiffFile<R> {
+    /// The path the file was opened from, as given to the constructor.
+    pub fn file_path(&self) -> &Path {
         &self.file_path
     }
-
-    fn total_samples(&self) -> usize {
-        self.total_frames * self.channels as usize
-    }
-
-    fn duration(&self) -> AudioIOResult<Duration> {
-        Ok(Duration::from_secs_f64(
-            self.total_frames as f64 / self.sample_rate.get() as f64,
-        ))
-    }
-
-    fn samples_per_channel(&self) -> AudioIOResult<usize> {
-        Ok(self.total_frames)
-    }
-
-    fn sample_type(&self) -> ValidatedSampleType {
-        self.sample_type
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
-    }
 }
 
-impl<R> AudioStreamReader for StreamedAiffFile<R>
-where
-    R: ReadSeek,
-{
-    #[inline]
-    fn current_frame(&self) -> usize {
-        StreamedAiffFile::current_frame(self)
-    }
-
-    #[inline]
-    fn remaining_frames(&self) -> usize {
-        StreamedAiffFile::remaining_frames(self)
-    }
-
-    #[inline]
-    fn total_frames(&self) -> usize {
-        StreamedAiffFile::total_frames(self)
-    }
-
-    #[inline]
-    fn sample_rate(&self) -> u32 {
-        StreamedAiffFile::sample_rate(self)
-    }
-
-    #[inline]
-    fn bytes_per_frame(&self) -> usize {
-        StreamedAiffFile::bytes_per_frame(self)
-    }
-
-    #[inline]
-    fn num_channels(&self) -> u16 {
-        StreamedAiffFile::num_channels(self)
-    }
-
-    fn seek_to_frame(&mut self, frame: usize) -> AudioIOResult<()> {
-        StreamedAiffFile::seek_to_frame(self, frame)
-    }
-
-    fn reset(&mut self) -> AudioIOResult<()> {
-        StreamedAiffFile::reset(self)
-    }
-}
-
-impl<R> AudioStreamRead for StreamedAiffFile<R>
-where
-    R: ReadSeek,
-{
-    fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frame_count: NonZeroUsize,
-    ) -> AudioIOResult<usize>
-    where
-        T: StandardSample + 'static,
-    {
-        StreamedAiffFile::read_frames_into(self, buffer, frame_count)
-    }
-}
+crate::traits::impl_audio_reader!(StreamedAiffFile, audio_info);

@@ -3,7 +3,6 @@
 use std::{
     io::Cursor,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use audio_samples::{AudioSamples, traits::StandardSample};
@@ -11,12 +10,12 @@ use ruopus::ogg::OggOpusStreamDecoder;
 
 use super::{OpusReadOptions, decode_planar, file_info, open_decoder, opus_error, planar_to_audio, stream_frames};
 use crate::{
-    error::{AudioIOError, AudioIOResult},
-    traits::{AudioFile, AudioFileMetadata, AudioFileRead, AudioInfoMarker},
-    types::{BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType},
+    error::{Error, Result},
+    traits::{AudioFile, AudioFileRead},
+    types::OpenOptions,
 };
 
-/// What an Ogg Opus file's headers say beyond the common [`BaseAudioInfo`].
+/// What an Ogg Opus file's headers say beyond the common [`BaseAudioInfo`](crate::BaseAudioInfo).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpusFileInfo {
     /// The sample rate of the audio before it was encoded, in Hz, or 0 if the file does not say.
@@ -35,8 +34,6 @@ pub struct OpusFileInfo {
     pub comments: Vec<String>,
 }
 
-impl AudioInfoMarker for OpusFileInfo {}
-
 /// An Ogg Opus file, read into memory.
 ///
 /// Reads give audio at the rate it was written at, or at the rate [`OpusReadOptions`] picks;
@@ -54,12 +51,12 @@ pub struct OpusFile {
 
 impl OpusFile {
     /// Parses an Ogg Opus file held in memory, with the default [`OpusReadOptions`]. `file_path`
-    /// is reported by [`file_path`](AudioFileMetadata::file_path) and need not exist.
+    /// is reported by [`file_path`](Self::file_path) and need not exist.
     ///
     /// # Errors
     ///
     /// Returns an error if the headers are not valid Ogg Opus.
-    pub fn from_bytes(data: Vec<u8>, file_path: PathBuf) -> AudioIOResult<Self> {
+    pub fn from_bytes(data: Vec<u8>, file_path: PathBuf) -> Result<Self> {
         Self::from_bytes_with_options(data, file_path, OpusReadOptions::default())
     }
 
@@ -69,7 +66,7 @@ impl OpusFile {
     ///
     /// Returns an error if `options` names a rate Opus cannot decode to, or the headers are not
     /// valid Ogg Opus.
-    pub fn from_bytes_with_options(data: Vec<u8>, file_path: PathBuf, options: OpusReadOptions) -> AudioIOResult<Self> {
+    pub fn from_bytes_with_options(data: Vec<u8>, file_path: PathBuf, options: OpusReadOptions) -> Result<Self> {
         let mut decoder = open_decoder(Cursor::new(data.as_slice()), options)?;
         let channels = u16::from(decoder.head().channel_count);
         let sample_rate = decoder.sample_rate();
@@ -91,7 +88,7 @@ impl OpusFile {
     ///
     /// Returns an error if the file cannot be read, `options` names a rate Opus cannot decode
     /// to, or the headers are not valid Ogg Opus.
-    pub fn open_with_read_options<P: AsRef<Path>>(path: P, options: OpusReadOptions) -> AudioIOResult<Self> {
+    pub fn open_with_read_options<P: AsRef<Path>>(path: P, options: OpusReadOptions) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let data = std::fs::read(&path)?;
         Self::from_bytes_with_options(data, path, options)
@@ -109,7 +106,7 @@ impl OpusFile {
 }
 
 impl AudioFile for OpusFile {
-    fn open_with_options<P: AsRef<Path>>(fp: P, _options: OpenOptions) -> AudioIOResult<Self> {
+    fn open_with_options<P: AsRef<Path>>(fp: P, _options: OpenOptions) -> Result<Self> {
         Self::open_with_read_options(fp, OpusReadOptions::default())
     }
 
@@ -118,55 +115,25 @@ impl AudioFile for OpusFile {
     }
 }
 
-impl AudioFileMetadata for OpusFile {
-    fn open_metadata<P: AsRef<Path>>(path: P) -> AudioIOResult<Self> {
-        <Self as AudioFile>::open_with_options(path, OpenOptions::default())
-    }
-
-    fn base_info(&self) -> AudioIOResult<BaseAudioInfo> {
+impl OpusFile {
+    #[cfg(feature = "numpy")]
+    pub(crate) fn base_info(&self) -> Result<crate::types::BaseAudioInfo> {
         Ok(base_info(self.channels, self.num_frames, self.sample_rate))
     }
 
-    fn specific_info(&self) -> impl AudioInfoMarker {
-        self.info.clone()
-    }
-
-    fn file_type(&self) -> FileType {
-        FileType::Opus
-    }
-
-    fn file_path(&self) -> &Path {
+    /// The path the file was opened from, as given to the constructor.
+    pub fn file_path(&self) -> &Path {
         &self.file_path
-    }
-
-    fn total_samples(&self) -> usize {
-        self.num_frames * usize::from(self.channels)
-    }
-
-    fn duration(&self) -> AudioIOResult<Duration> {
-        Ok(frames_duration(self.num_frames, self.sample_rate))
-    }
-
-    fn samples_per_channel(&self) -> AudioIOResult<usize> {
-        Ok(self.num_frames)
-    }
-
-    fn sample_type(&self) -> ValidatedSampleType {
-        ValidatedSampleType::F32
-    }
-
-    fn num_channels(&self) -> u16 {
-        self.channels
     }
 }
 
 impl<'a> AudioFileRead<'a> for OpusFile {
-    fn read<T>(&'a self) -> AudioIOResult<AudioSamples<'a, T>>
+    fn read<T>(&'a self) -> Result<AudioSamples<'a, T>>
     where
         T: StandardSample + 'static,
     {
         if self.num_frames == 0 {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Empty Opus file",
                 "the file holds no audio",
             ));
@@ -178,13 +145,13 @@ impl<'a> AudioFileRead<'a> for OpusFile {
         planar_to_audio(planar, channels, self.sample_rate)
     }
 
-    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> AudioIOResult<()>
+    fn read_into<T>(&'a self, audio: &mut AudioSamples<'a, T>) -> Result<()>
     where
         T: StandardSample + 'static,
     {
         crate::traits::check_read_buffer(audio, usize::from(self.channels), self.sample_rate)?;
         if audio.samples_per_channel().get() != self.num_frames {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Sample count mismatch",
                 format!(
                     "the Opus file has {} frames and the buffer {}",
@@ -197,7 +164,7 @@ impl<'a> AudioFileRead<'a> for OpusFile {
         let samples = decoded
             .as_slice()
             .ok_or_else(|| {
-                AudioIOError::corrupted_data_simple("Layout mismatch", "decoded samples are not contiguous")
+                Error::corrupted_data_simple("Layout mismatch", "decoded samples are not contiguous")
             })?
             .to_vec();
         crate::traits::fill_planar(audio, samples, usize::from(self.channels))
@@ -206,9 +173,10 @@ impl<'a> AudioFileRead<'a> for OpusFile {
 
 /// The common information of an Opus stream of `frames` frames of `channels` channels, as it
 /// decodes: `f32` at `sample_rate`, one of the Opus rates.
-pub(crate) fn base_info(channels: u16, frames: usize, sample_rate: u32) -> BaseAudioInfo {
+#[cfg(feature = "numpy")]
+pub(crate) fn base_info(channels: u16, frames: usize, sample_rate: u32) -> crate::types::BaseAudioInfo {
     let block_align = channels * 4;
-    BaseAudioInfo::new(
+    crate::types::BaseAudioInfo::new(
         std::num::NonZeroU32::new(sample_rate).unwrap_or(audio_samples::sample_rate!(48_000)),
         channels,
         32,
@@ -217,12 +185,13 @@ pub(crate) fn base_info(channels: u16, frames: usize, sample_rate: u32) -> BaseA
         block_align,
         frames * usize::from(channels),
         frames_duration(frames, sample_rate),
-        FileType::Opus,
-        ValidatedSampleType::F32.into(),
+        crate::types::FileType::Opus,
+        crate::types::ValidatedSampleType::F32.into(),
     )
 }
 
 /// The duration of `frames` frames at `sample_rate`, one of the Opus rates.
-pub(crate) fn frames_duration(frames: usize, sample_rate: u32) -> Duration {
-    Duration::from_secs_f64(frames as f64 / f64::from(sample_rate.max(1)))
+#[cfg(feature = "numpy")]
+pub(crate) fn frames_duration(frames: usize, sample_rate: u32) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(frames as f64 / f64::from(sample_rate.max(1)))
 }

@@ -214,18 +214,19 @@ fn streamed_aiff_works_over_read_only_source() {
 }
 
 #[test]
-fn open_streamed_dyn_opens_aiff() {
+fn open_streamed_any_opens_aiff() {
     let sr = sample_rate!(44100);
     let audio: AudioSamples<'static, f32> =
         sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sr, 0.5).expect("generate signal");
     let path = tmp("aio_aiff_stream_dyn.aiff");
     write(&path, &audio).expect("write aiff");
 
-    let mut stream = audio_samples_io::open_streamed_dyn(&path).expect("open");
-    assert_eq!(stream.num_channels(), 1);
-    assert_eq!(stream.sample_rate(), 44100);
-    assert_eq!(stream.total_frames(), audio.samples_per_channel().get());
-    stream.seek_to_frame(100).expect("seek");
-    assert_eq!(stream.current_frame(), 100);
+    use audio_samples_io::AudioReader;
+    let mut stream = audio_samples_io::open_streamed_any(&path).expect("open");
+    assert_eq!(stream.info().channels.get(), 1);
+    assert_eq!(stream.info().sample_rate.get(), 44100);
+    assert_eq!(stream.info().frames, Some(audio.samples_per_channel().get() as u64));
+    stream.seek(100).expect("seek");
+    assert_eq!(stream.position(), 100);
     let _ = std::fs::remove_file(&path);
 }

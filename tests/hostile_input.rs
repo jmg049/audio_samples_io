@@ -45,7 +45,7 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use audio_samples::{AudioSamples, AudioTypeConversion, I24, StandardSample};
-use audio_samples_io::traits::{AudioStreamRead, AudioStreamReader};
+use audio_samples_io::traits::AudioReader;
 
 // ---------------------------------------------------------------------------------------------
 // Allocation bound
@@ -801,26 +801,25 @@ fn mutations(seed: &Seed, rng: &mut Rng) -> Vec<(String, Vec<u8>)> {
 /// Reads at most this many times from one stream before calling it a hang.
 const MAX_READS: usize = 200_000;
 
-/// Drives a streamed reader: reads in random chunks until the end, seeks, reads again, resets.
-fn drive<S: AudioStreamRead>(s: &mut S, case: &str, file_len: usize, rng: &mut Rng) {
+/// Drives a streamed reader: reads in random chunks until the end, seeks, reads again, goes back
+/// to the start.
+fn drive<S: AudioReader>(s: &mut S, case: &str, file_len: usize, rng: &mut Rng) {
     drive_typed::<S, f32>(s, case, file_len, rng);
     if rng.below(2) == 0 {
-        let _ = s.reset();
+        let _ = s.seek(0);
         drive_typed::<S, i16>(s, case, file_len, rng);
     }
 }
 
 fn drive_typed<S, T>(s: &mut S, case: &str, file_len: usize, rng: &mut Rng)
 where
-    S: AudioStreamRead,
-    T: StandardSample + audio_samples::ConvertTo<T> + audio_samples::ConvertFrom<T> + 'static,
+    S: AudioReader,
+    T: StandardSample + 'static,
 {
-    let channels = AudioStreamReader::num_channels(s);
-    let rate = AudioStreamReader::sample_rate(s);
-    let (Some(ch), Some(sr)) = (NonZeroU32::new(u32::from(channels)), NonZeroU32::new(rate)) else {
-        return;
-    };
-    let total = s.total_frames();
+    let info = s.info().clone();
+    let (ch, sr) = (info.channels, info.sample_rate);
+    let channels = ch.get() as usize;
+    let total = info.frames.map_or(0, |f| usize::try_from(f).unwrap_or(usize::MAX));
     let chunk = match rng.below(4) {
         0 => 1,
         1 => 1 + rng.below(16),
@@ -828,7 +827,7 @@ where
         _ => 4096,
     };
     // Keep the harness's own buffer small whatever channel count the header claims.
-    let chunk = NonZeroUsize::new(chunk.min((1 << 20) / usize::from(channels).max(1)).max(1)).unwrap();
+    let chunk = NonZeroUsize::new(chunk.min((1 << 20) / channels.max(1)).max(1)).unwrap();
     let mut buffer = AudioSamples::<T>::zeros_multi(ch, chunk, sr);
     // A file holds at most one FLAC frame per few bytes, each at most 65535 frames long.
     let frame_bound = if total > 0 {
@@ -839,7 +838,7 @@ where
     let mut read = 0u64;
     let mut reads = 0;
     loop {
-        match s.read_frames_into(&mut buffer, chunk) {
+        match s.read_into(&mut buffer, chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => read += n as u64,
         }
@@ -854,38 +853,22 @@ where
         }
     }
     for target in [
-        rng.below(total.saturating_add(10)),
-        total,
-        total.saturating_add(1),
-        usize::MAX,
+        rng.below(total.saturating_add(10)) as u64,
+        total as u64,
+        (total as u64).saturating_add(1),
+        u64::MAX,
     ] {
-        if s.seek_to_frame(target).is_ok() {
-            let _ = s.read_frames_into(&mut buffer, chunk);
+        if s.seek(target).is_ok() {
+            let _ = s.read_into(&mut buffer, chunk);
         }
     }
-    let _ = s.reset();
-    let _ = s.read_frames_into(&mut buffer, chunk);
-    let _ = s.remaining_frames();
-    let _ = s.current_frame();
-    let _ = s.bytes_per_frame();
-}
-
-fn drive_dyn(s: &mut dyn AudioStreamReader, rng: &mut Rng) {
-    let total = s.total_frames();
-    let _ = s.seek_to_frame(rng.below(total.saturating_add(10)));
-    let _ = s.seek_to_frame(usize::MAX);
-    let _ = s.reset();
-    let _ = (
-        s.remaining_frames(),
-        s.current_frame(),
-        s.bytes_per_frame(),
-        s.sample_rate(),
-        s.num_channels(),
-    );
+    let _ = s.seek(0);
+    let _ = s.read_into(&mut buffer, chunk);
+    let _ = s.remaining();
+    let _ = s.position();
 }
 
 fn whole_file_reads(case: &str, path: &Path, rng: &mut Rng) {
-    use audio_samples_io::traits::AudioFileMetadata;
     guard(case, "detect", || {
         let _ = audio_samples_io::types::FileType::detect(path);
     });
@@ -922,21 +905,15 @@ fn whole_file_reads(case: &str, path: &Path, rng: &mut Rng) {
     });
     guard(case, "open_streamed_any", || {
         if let Ok(mut s) = audio_samples_io::open_streamed_any(path) {
-            let _ = s.base_info();
             let len = std::fs::metadata(path).map_or(0, |m| m.len() as usize);
             drive(&mut s, case, len, rng);
-        }
-    });
-    guard(case, "open_streamed_dyn", || {
-        if let Ok(mut s) = audio_samples_io::open_streamed_dyn(path) {
-            drive_dyn(s.as_mut(), rng);
         }
     });
 }
 
 #[cfg(feature = "wav")]
 fn wav_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
-    use audio_samples_io::traits::{AudioFile, AudioFileMetadata, AudioFileRead};
+    use audio_samples_io::traits::{AudioFile, AudioFileRead};
     use audio_samples_io::wav::StreamedWavFile;
     guard(case, "WavFile", || {
         let Ok(f) = audio_samples_io::WavFile::open_with_options(path, audio_samples_io::OpenOptions::default()) else {
@@ -977,9 +954,8 @@ fn wav_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
                 )
             })
         });
-        let _ = f.base_info().map(|i| format!("{i:?}"));
-        let _ = f.info().is_ok();
-        let _ = (f.duration(), f.samples_per_channel(), f.total_samples(), f.len());
+        let _ = f.specific_info();
+        let _ = (f.total_samples(), f.len());
         let _ = f.read::<i32>();
         let _ = f.read::<f32>();
     });
@@ -987,7 +963,7 @@ fn wav_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
         if let Ok(mut s) = StreamedWavFile::new(Cursor::new(bytes)) {
             drive(&mut s, case, bytes.len(), rng);
             let _ = s.reset();
-            let ch = usize::from(AudioStreamReader::num_channels(&s)).max(1);
+            let ch = usize::from(s.num_channels()).max(1);
             let mut out = vec![0i16; ch * (1 + rng.below(300))];
             let mut reads = 0;
             while matches!(s.read_interleaved_into(&mut out), Ok(n) if n > 0) && reads < MAX_READS {
@@ -1021,24 +997,21 @@ fn wav_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
 #[cfg(feature = "flac")]
 fn flac_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
     use audio_samples_io::flac::{FlacFile, StreamedFlacFile};
-    use audio_samples_io::traits::{AudioFile, AudioFileMetadata, AudioFileRead};
+    use audio_samples_io::traits::{AudioFile, AudioFileRead};
     guard(case, "FlacFile", || {
         let Ok(f) = FlacFile::open_with_options(path, audio_samples_io::OpenOptions::default()) else {
             return;
         };
         let _ = f.stream_info().sample_type();
-        let _ = f.base_info().map(|i| format!("{i:?}"));
-        let _ = f.info().is_ok();
-        let _ = (f.duration(), f.samples_per_channel(), f.total_samples(), f.len());
+        let _ = (f.specific_info(), f.len());
         let _ = f.read::<i32>();
         let _ = f.read::<i16>();
     });
     guard(case, "StreamedFlacFile", || {
         if let Ok(mut s) = StreamedFlacFile::new(Cursor::new(bytes)) {
-            let _ = s.base_info();
             drive(&mut s, case, bytes.len(), rng);
-            let _ = s.reset();
-            let ch = usize::from(AudioStreamReader::num_channels(&s)).max(1);
+            let _ = s.seek(0);
+            let ch = usize::from(s.num_channels()).max(1);
             let mut out = vec![0i32; ch * (1 + rng.below(5000))];
             let mut reads = 0;
             while matches!(s.read_planar_into(&mut out), Ok(n) if n > 0) && reads < MAX_READS {
@@ -1058,25 +1031,14 @@ fn flac_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
 fn aiff_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
     use audio_samples_io::AiffFile;
     use audio_samples_io::aiff::StreamedAiffFile;
-    use audio_samples_io::traits::{AudioFile, AudioFileMetadata, AudioFileRead};
+    use audio_samples_io::traits::{AudioFile, AudioFileRead};
     guard(case, "AiffFile", || {
         let Ok(f) = AiffFile::open_with_options(path, audio_samples_io::OpenOptions::default()) else {
             return;
         };
-        let _ = f.base_info().map(|i| format!("{i:?}"));
-        let _ = f.info().is_ok();
-        let _ = (
-            f.duration(),
-            f.samples_per_channel(),
-            f.total_samples(),
-            f.len(),
-            f.num_frames(),
-        );
+        let _ = (f.len(), f.num_frames());
         let _ = f.read::<i32>();
         let _ = f.read::<f64>();
-    });
-    guard(case, "AiffFile metadata", || {
-        let _ = AiffFile::open_metadata(path).map(|f| f.base_info());
     });
     guard(case, "StreamedAiffFile", || {
         if let Ok(mut s) = StreamedAiffFile::new(Cursor::new(bytes)) {
@@ -1092,11 +1054,10 @@ fn aiff_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
 
 #[cfg(feature = "opus")]
 fn opus_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
-    use audio_samples_io::traits::{AudioFileMetadata, AudioFileRead};
+    use audio_samples_io::traits::AudioFileRead;
     use audio_samples_io::{OpusFile, StreamedOpusFile};
     guard(case, "OpusFile", || {
         if let Ok(f) = OpusFile::from_bytes(bytes.to_vec(), PathBuf::from("x.opus")) {
-            let _ = f.base_info();
             let _ = f.read::<f32>();
         }
     });

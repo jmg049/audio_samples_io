@@ -1,4 +1,4 @@
-use std::{any::TypeId, mem, num::NonZeroU32};
+use std::{any::TypeId, mem};
 
 use audio_samples::{
     I24,
@@ -8,7 +8,7 @@ use non_empty_iter::{IntoNonEmptyIterator, NonEmptyIterator};
 use non_empty_slice::NonEmptyVec;
 
 use crate::{
-    error::{AudioIOError, AudioIOResult},
+    error::{Error, Result},
     types::ValidatedSampleType,
 };
 
@@ -45,7 +45,8 @@ impl<'a> DataChunk<'a> {
         self.bytes.len() / sample_size
     }
 
-    pub(crate) const fn total_frames(&self, sample_type: ValidatedSampleType, num_channels: NonZeroU32) -> usize {
+    #[cfg(feature = "numpy")]
+    pub(crate) const fn total_frames(&self, sample_type: crate::types::ValidatedSampleType, num_channels: std::num::NonZeroU32) -> usize {
         let total_samples = self.total_samples(sample_type);
         let num_channels = num_channels.get() as usize;
         total_samples / num_channels
@@ -55,16 +56,16 @@ impl<'a> DataChunk<'a> {
     ///
     /// # Returns
     ///
-    /// Ok(Vec<S>) if successful, or an AudioIOError if the data is corrupted or unsupported.
+    /// Ok(Vec<S>) if successful, or an Error if the data is corrupted or unsupported.
     ///
     /// *Note:* This function does not handle 24-bit samples; instead this is done before calling this function.
-    fn to_sample_vec<S>(&self) -> AudioIOResult<NonEmptyVec<S>>
+    fn to_sample_vec<S>(&self) -> Result<NonEmptyVec<S>>
     where
         S: StandardSample,
     {
         let sample_size = S::BYTES;
         if !(self.bytes.len()).is_multiple_of(sample_size as usize) {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Data size not aligned to sample boundaries",
                 format!(
                     "Data size {} is not a multiple of sample size {} for type",
@@ -120,7 +121,7 @@ impl<'a> DataChunk<'a> {
                 }
             },
             _ => {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "Unsupported sample width",
                     format!("{} bits", S::BITS),
                 ));
@@ -147,13 +148,13 @@ impl<'a> DataChunk<'a> {
     }
 
     /// Read samples from the data chunk, converting from stored type `S` to desired type `T`.
-    pub fn read_samples<S, T>(&self) -> AudioIOResult<NonEmptyVec<T>>
+    pub fn read_samples<S, T>(&self) -> Result<NonEmptyVec<T>>
     where
         S: StandardSample + 'static,
         T: StandardSample + ConvertFrom<S> + 'static,
     {
         if self.bytes.is_empty() {
-            return Err(AudioIOError::corrupted_data_simple(
+            return Err(Error::corrupted_data_simple(
                 "Tried to read samples from empty data chunk",
                 "data chunk is empty",
             ));
@@ -162,7 +163,7 @@ impl<'a> DataChunk<'a> {
 
         if S::BITS == 24 {
             if !self.bytes.len().is_multiple_of(3) {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "Data size not aligned to 24-bit samples",
                     format!("Data size {} is not a multiple of 3", self.bytes.len()),
                 ));
@@ -175,7 +176,7 @@ impl<'a> DataChunk<'a> {
                 .collect_non_empty());
         } else if S::BITS == 64 {
             if !self.bytes.len().is_multiple_of(sample_size) {
-                return Err(AudioIOError::corrupted_data_simple(
+                return Err(Error::corrupted_data_simple(
                     "Data size not aligned to 64-bit samples",
                     format!("Data size {} is not a multiple of 8", self.bytes.len()),
                 ));
