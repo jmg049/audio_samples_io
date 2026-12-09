@@ -5,19 +5,17 @@
 //! separate deinterleaving pass.
 
 use std::any::TypeId;
-use std::io::{BufReader, Read};
 use std::path::Path;
 
-use audio_samples::I24;
 use audio_samples::traits::StandardSample;
 use non_empty_slice::NonEmptyVec;
 use numpy::{Element, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::prelude::*;
 
-use crate::traits::{AudioFile, AudioFileMetadata};
-use crate::types::{OpenOptions, ValidatedSampleType};
-use crate::wav::WavFile;
-use crate::wav::wav_file::{WavEncoding, parse_wav_header_encoded};
+use crate::registry::{Backend, Source};
+use crate::traits::AudioFileMetadata;
+use crate::types::ValidatedSampleType;
+use crate::wav::wav_file::WavEncoding;
 use crate::{AudioIOError, AudioIOResult, BaseAudioInfo, FileType};
 
 /// Arrays of at least this many bytes start at the page offset of the file they are read from.
@@ -80,14 +78,33 @@ struct FirstRead<'py> {
     info: BaseAudioInfo,
     /// Where the samples start in the file.
     offset: usize,
+    /// The stored sample type, from the header.
+    file_type: ValidatedSampleType,
+    /// Channels and frames, neither zero.
+    channels: usize,
+    frames: usize,
+    /// Bytes of samples, and where they end in the file; neither overflows.
+    byte_count: usize,
+    data_end: usize,
 }
 
-/// Open a WAV file and read its first bytes, from which the header comes: one read for a small file
-/// off the disk, which is read whole. `None` if the header cannot be parsed from them.
+/// A file opened by [`read_first`].
 #[cfg(target_endian = "little")]
-fn read_first<'py>(py: Python<'py>, path: &Path) -> Option<PyResult<(std::fs::File, FirstRead<'py>)>> {
+enum First<'py, 'p> {
+    /// A linear PCM or float WAV, for the direct path.
+    Wav(std::fs::File, FirstRead<'py>),
+    /// Any other file, with its first bytes, for the general path.
+    Other(Box<Source<'p>>),
+}
+
+/// Open a file and read its first bytes into a block with room for the whole file: one read for a
+/// small file off the disk, which is read whole. A linear PCM or float WAV whose header parses from
+/// them goes to the direct path with the block; any other file goes on to the general path with the
+/// same open file.
+#[cfg(target_endian = "little")]
+fn read_first<'py, 'p>(py: Python<'py>, path: &'p Path) -> std::io::Result<First<'py, 'p>> {
     const PAGE: usize = 4096;
-    let opened = py.detach(|| -> AudioIOResult<_> {
+    let (file, len, first, cold) = py.detach(|| -> std::io::Result<_> {
         let file = std::fs::File::open(path)?;
         let len = file.metadata()?.len();
         let (first, will_need, cold) = crate::fastio::whole_read_plan(&file, len);
@@ -96,29 +113,32 @@ fn read_first<'py>(py: Python<'py>, path: &Path) -> Option<PyResult<(std::fs::Fi
             crate::fastio::will_need(&file);
         }
         Ok((file, len, first, cold))
-    });
-    let (file, len, first, cold) = opened.ok()?;
-    let len_bytes = usize::try_from(len).ok()?;
+    })?;
+    let len_bytes = usize::try_from(len).map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
     // SAFETY: the bytes are only read after the reads below fill them.
     let block = unsafe { PyArray1::<u8>::new(py, [len_bytes + PAGE], false) };
     let start = (block.data() as usize).next_multiple_of(PAGE);
-    let read = py.detach(|| {
+    py.detach(|| {
         // SAFETY: `start` is at most PAGE - 1 bytes into the block, which holds len + PAGE bytes, and
         // nothing else has seen the block.
         let bytes = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, first) };
         crate::fastio::read_exact_at(&file, 0, bytes)
-    });
-    if let Err(e) = read {
-        return Some(Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string())));
-    }
+    })?;
     // SAFETY: the read above filled these bytes.
     let prefix = unsafe { std::slice::from_raw_parts(start as *const u8, first) };
-    let (info, offset, encoding) = crate::wav::wav_file::wav_header_from(prefix, &file, len).ok()?;
-    // Companded and ADPCM samples are decoded by the general path.
-    if encoding != WavEncoding::Linear {
-        return None;
+    let other = |file| Ok(First::Other(Box::new(Source::from_parts(path, file, prefix))));
+    if !matches!(FileType::from_magic_bytes(prefix), FileType::WAV) {
+        return other(file);
     }
-    Some(Ok((
+    let Ok((info, offset, encoding)) = crate::wav::wav_file::wav_header_from(prefix, &file, len) else {
+        return other(file);
+    };
+    // Companded and ADPCM samples, and anything odd about the layout, go to the general path.
+    let Some((offset, file_type, channels, frames, byte_count, data_end)) = direct_layout(&info, offset, encoding)
+    else {
+        return other(file);
+    };
+    Ok(First::Wav(
         file,
         FirstRead {
             block,
@@ -126,9 +146,38 @@ fn read_first<'py>(py: Python<'py>, path: &Path) -> Option<PyResult<(std::fs::Fi
             filled: first,
             cold,
             info,
-            offset: usize::try_from(offset).ok()?,
+            offset,
+            file_type,
+            channels,
+            frames,
+            byte_count,
+            data_end,
         },
-    )))
+    ))
+}
+
+/// Where the samples of a WAV file start, their stored type, channels, frames, bytes and where they
+/// end, when the direct path can read them: linear samples, a whole number of frames, nothing zero,
+/// no overflow.
+#[cfg(target_endian = "little")]
+fn direct_layout(
+    info: &BaseAudioInfo,
+    offset: u64,
+    encoding: WavEncoding,
+) -> Option<(usize, ValidatedSampleType, usize, usize, usize, usize)> {
+    if encoding != WavEncoding::Linear {
+        return None;
+    }
+    let offset = usize::try_from(offset).ok()?;
+    let file_type = ValidatedSampleType::try_from(info.sample_type).ok()?;
+    let channels = info.channels as usize;
+    let total = info.total_samples;
+    if channels == 0 || total == 0 || !total.is_multiple_of(channels) {
+        return None;
+    }
+    let byte_count = total.checked_mul(file_type.bytes_per_sample().get())?;
+    let data_end = offset.checked_add(byte_count)?;
+    Some((offset, file_type, channels, total / channels, byte_count, data_end))
 }
 
 /// Whether `T` is the sample type of the file, so that its samples can be used in place.
@@ -157,21 +206,15 @@ fn first_into_array<T>(
     py: Python<'_>,
     file: &std::fs::File,
     first: FirstRead<'_>,
-) -> Option<PyResult<(Py<PyArray2<T>>, BaseAudioInfo)>>
+) -> PyResult<(Py<PyArray2<T>>, BaseAudioInfo)>
 where
     T: StandardSample + Element + 'static,
 {
     let info = first.info;
-    let file_type = ValidatedSampleType::try_from(info.sample_type).ok()?;
-    let channels = info.channels as usize;
+    let (file_type, channels, frames, byte_count, data_end) =
+        (first.file_type, first.channels, first.frames, first.byte_count, first.data_end);
     let total = info.total_samples;
-    if channels == 0 || total == 0 || !total.is_multiple_of(channels) {
-        return None;
-    }
-    let frames = total / channels;
     let size = file_type.bytes_per_sample().get();
-    let byte_count = total.checked_mul(size)?;
-    let data_end = first.offset.checked_add(byte_count)?;
     let have = first.filled.saturating_sub(first.offset).min(byte_count);
     let data = first.start + first.offset;
 
@@ -188,7 +231,7 @@ where
                     crate::fastio::read_exact_at_parallel_known(file, filled, bytes, Some(cold))
                 });
                 if let Err(e) = read {
-                    return Some(Err(io_err(e.into())));
+                    return Err(io_err(e.into()));
                 }
             }
             use ndarray::ShapeBuilder;
@@ -198,7 +241,7 @@ where
                 let view = ndarray::ArrayView2::from_shape_ptr((channels, frames).f(), data as *const T);
                 PyArray2::borrow_from_array(&view, first.block.into_any())
             };
-            return Some(Ok((array.unbind(), info)));
+            return Ok((array.unbind(), info));
         }
         let (array, out) = new_output_array::<T>(py, channels, frames, true, first.offset as u64);
         let read = py.detach(|| {
@@ -208,7 +251,7 @@ where
             bytes[..have].copy_from_slice(unsafe { std::slice::from_raw_parts(data as *const u8, have) });
             crate::fastio::read_exact_at_parallel(file, (first.offset + have) as u64, &mut bytes[have..])
         });
-        return Some(read.map(|()| (array.unbind(), info)).map_err(|e| io_err(e.into())));
+        return read.map(|()| (array.unbind(), info)).map_err(|e| io_err(e.into()));
     }
 
     // Converted: whole frames from the first read, then the rest from the file.
@@ -242,7 +285,7 @@ where
         }
     });
     drop(first.block);
-    Some(read.map(|()| (array.unbind(), info)).map_err(io_err))
+    read.map(|()| (array.unbind(), info)).map_err(io_err)
 }
 
 /// Type-erased container for a natively-typed audio array produced by [`read_pyarray_native`].
@@ -274,25 +317,27 @@ pub fn read_pyarray_native(py: Python<'_>, path: &Path) -> Option<PyResult<Nativ
     }
 
     // The header comes from the file's first read, which also holds the first samples.
-    let (file, first) = match read_first(py, path)? {
-        Ok(v) => v,
-        Err(e) => return Some(Err(e)),
+    let (file, first) = match read_first(py, path) {
+        Ok(First::Wav(file, first)) => (file, first),
+        Ok(First::Other(_)) => return None,
+        Err(e) => return Some(Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))),
     };
+    let file = &file;
     let read = match first.info.sample_type {
         audio_samples::SampleType::U8 => {
-            first_into_array::<u8>(py, &file, first)?.map(|(a, i)| NativeAudioArray::U8(a, i))
+            first_into_array::<u8>(py, file, first).map(|(a, i)| NativeAudioArray::U8(a, i))
         },
         audio_samples::SampleType::I16 => {
-            first_into_array::<i16>(py, &file, first)?.map(|(a, i)| NativeAudioArray::I16(a, i))
+            first_into_array::<i16>(py, file, first).map(|(a, i)| NativeAudioArray::I16(a, i))
         },
         audio_samples::SampleType::I32 => {
-            first_into_array::<i32>(py, &file, first)?.map(|(a, i)| NativeAudioArray::I32(a, i))
+            first_into_array::<i32>(py, file, first).map(|(a, i)| NativeAudioArray::I32(a, i))
         },
         audio_samples::SampleType::F32 => {
-            first_into_array::<f32>(py, &file, first)?.map(|(a, i)| NativeAudioArray::F32(a, i))
+            first_into_array::<f32>(py, file, first).map(|(a, i)| NativeAudioArray::F32(a, i))
         },
         audio_samples::SampleType::F64 => {
-            first_into_array::<f64>(py, &file, first)?.map(|(a, i)| NativeAudioArray::F64(a, i))
+            first_into_array::<f64>(py, file, first).map(|(a, i)| NativeAudioArray::F64(a, i))
         },
         // I24 has a layout of its own in memory; the caller's general path reads it.
         _ => return None,
@@ -323,23 +368,29 @@ where
 {
     let path = fp.as_ref();
 
-    // Fast path: parse header once, allocate numpy array directly, read into its buffer.
-    // This needs no intermediate Vec, and so none of the mmap(MAP_ANONYMOUS) zero-fill that
-    // Vec::with_capacity triggers for large allocations.
+    // Fast path for WAV: parse the header from the first read, allocate the NumPy array directly
+    // and read into its buffer. This needs no intermediate Vec, and so none of the
+    // mmap(MAP_ANONYMOUS) zero-fill that Vec::with_capacity triggers for large allocations.
     #[cfg(target_endian = "little")]
-    if let Some(result) = read_pyarray_direct::<T>(py, path) {
-        return result;
-    }
-    // Falls through to the Vec path below if direct path is not applicable.
+    let (format, src) = match read_first(py, path) {
+        Ok(First::Wav(file, first)) => return first_into_array::<T>(py, &file, first),
+        Ok(First::Other(src)) => (src.format(), Ok(*src)),
+        Err(e) => (FileType::from_path(path), Err(e)),
+    };
+    #[cfg(not(target_endian = "little"))]
+    let (format, src) = crate::registry::open(path);
 
     #[cfg(feature = "flac")]
-    if let Some(result) = read_flac_planar_pyarray::<T>(py, path) {
+    if format == FileType::FLAC
+        && let Ok(src) = &src
+        && let Some(result) = read_flac_planar_pyarray::<T>(py, src)
+    {
         return result;
     }
 
     // Vec path: reads into intermediate Vec<T>, then hands ownership to numpy (zero-copy).
     let (interleaved_vec, info) = py
-        .detach(|| read_interleaved_with_info::<_, T>(path))
+        .detach(|| read_interleaved_from::<T>(format, src))
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))?;
 
     let pyarray = create_pyarray_fortran(py, interleaved_vec, info.channels as usize, info.total_samples)?;
@@ -347,53 +398,25 @@ where
     Ok((pyarray, info))
 }
 
-/// Fast path for WAV loading: parse header, allocate PyArray2 with Fortran layout, read
-/// audio payload directly into numpy's buffer — no intermediate Vec allocation.
-///
-/// Returns `None` when the fast path does not apply (big-endian, or
-/// any I/O error), letting the caller fall back to the Vec path.
-///
-/// # Safety
-///
-/// The raw data pointer obtained from the freshly-allocated, unshared PyArray is used while
-/// the GIL is released.  This is sound because:
-/// 1. The array was just created and has not been returned to Python — no other thread holds it.
-/// 2. CPython uses reference-counted, non-moving GC; object addresses are stable.
-/// 3. We hold a strong reference (`Bound<'_, PyArray2<T>>`) that prevents deallocation.
-#[cfg(target_endian = "little")]
-fn read_pyarray_direct<T>(py: Python<'_>, path: &Path) -> Option<PyResult<(Py<PyArray2<T>>, BaseAudioInfo)>>
-where
-    T: StandardSample + Element + 'static,
-{
-    let (file, first) = match read_first(py, path)? {
-        Ok(v) => v,
-        Err(e) => return Some(Err(e)),
-    };
-    first_into_array::<T>(py, &file, first)
-}
-
 /// FLAC: decode into a C-order `(channels, frames)` NumPy array in one pass, with the GIL
 /// released. Frames decode to planar samples, so the array needs no reordering.
 ///
-/// Returns `None` when this does not apply (not FLAC, or STREAMINFO's sample count does not
-/// hold), letting the caller fall back to the Vec path.
+/// Returns `None` when this does not apply (STREAMINFO's sample count does not hold), letting the
+/// caller fall back to the Vec path with the same open file.
 #[cfg(feature = "flac")]
-fn read_flac_planar_pyarray<T>(py: Python<'_>, path: &Path) -> Option<PyResult<(Py<PyArray2<T>>, BaseAudioInfo)>>
+fn read_flac_planar_pyarray<T>(py: Python<'_>, src: &Source<'_>) -> Option<PyResult<(Py<PyArray2<T>>, BaseAudioInfo)>>
 where
     T: StandardSample + Element + 'static,
 {
     use crate::flac::StreamedFlacFile;
 
-    if !matches!(FileType::from_path(path), FileType::FLAC) {
-        return None;
-    }
     let opened = py.detach(|| {
-        let file = std::fs::File::open(path).map_err(AudioIOError::from)?;
-        let flac = StreamedFlacFile::new_with_path(file, path.to_path_buf())?.without_seek_index();
+        let len = src.len()?;
+        let flac = StreamedFlacFile::new_with_path(src.reader(len), src.path.to_path_buf())?.without_seek_index();
         let info = flac.base_info()?;
-        Ok::<_, AudioIOError>((flac, info))
+        Ok::<_, AudioIOError>((flac, info, len))
     });
-    let (mut flac, info) = match opened {
+    let (mut flac, info, len) = match opened {
         Ok(v) => v,
         Err(e) => return Some(Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))),
     };
@@ -410,7 +433,7 @@ where
     // The array is allocated before any frame is decoded: a count larger than the frames can
     // plausibly hold goes to the general path, which allocates as the frames prove themselves.
     let (_, data_start) = flac.stream_parameters();
-    let frames_len = std::fs::metadata(path).map_or(0, |m| m.len().saturating_sub(data_start));
+    let frames_len = len.saturating_sub(data_start);
     if frames
         > crate::flac::flac_file::plausible_samples(
             usize::try_from(frames_len).unwrap_or(usize::MAX),
@@ -425,22 +448,20 @@ where
         // Whole-file decoding can divide the stream between threads; it reports failure for any
         // stream that needs the error handling of the sequential decoder below.
         let (stream_info, data_start) = flac.stream_parameters();
-        if let Ok(metadata) = std::fs::metadata(path)
-            // SAFETY: the array holds `frames` samples for each of its channels.
-            && unsafe {
-                crate::flac::parallel::decode_planar_file(
-                    path,
-                    data_start,
-                    metadata.len(),
-                    stream_info,
-                    data_ptr_usize as *mut T,
-                    frames,
-                )
-            }
-        {
+        // SAFETY: the array holds `frames` samples for each of its channels.
+        if unsafe {
+            crate::flac::parallel::decode_planar_file(
+                &src.file,
+                data_start,
+                len,
+                stream_info,
+                data_ptr_usize as *mut T,
+                frames,
+            )
+        } {
             return Ok(frames);
         }
-        // SAFETY: as in `read_pyarray_direct`: the fresh array is kept alive by `array` and no
+        // SAFETY: the fresh array is kept alive by `array` and no
         // other thread has seen it; it holds `total_samples` values.
         let out = unsafe { std::slice::from_raw_parts_mut(data_ptr_usize as *mut T, total_samples) };
         flac.read_planar_into(out)
@@ -453,176 +474,32 @@ where
     }
 }
 
-/// Read audio file into interleaved Vec with metadata,
+/// The whole file behind `src`, of format `format`, as interleaved samples with its format
+/// information, through the format's backend.
+fn read_interleaved_from<T>(
+    format: FileType,
+    src: std::io::Result<Source<'_>>,
+) -> AudioIOResult<(NonEmptyVec<T>, BaseAudioInfo)>
+where
+    T: StandardSample + 'static,
+{
+    crate::registry::dispatch!(format,
+        B => B::read_interleaved::<T>(src?),
+        other => Err(AudioIOError::unsupported_format(format!(
+            "Unsupported file format: {other:?}"
+        ))),
+    )
+}
+
+/// Read an audio file into an interleaved Vec with its format information.
+#[cfg(test)]
 fn read_interleaved_with_info<P, T>(fp: P) -> AudioIOResult<(NonEmptyVec<T>, BaseAudioInfo)>
 where
     P: AsRef<Path>,
     T: StandardSample + 'static,
 {
-    let path = fp.as_ref();
-
-    match FileType::from_path(path) {
-        FileType::WAV => {
-            // Fast path: T is a plain numeric type (not I24), little-endian platform.
-            // Parse only the WAV header, then read_exact directly into a Vec<T> —
-            // one syscall for the header (BufReader), one for the payload.  Avoids
-            // the mmap + intermediate-Vec copy that the mmap path requires.
-            #[cfg(target_endian = "little")]
-            // Any error falls through to the mmap path below.
-            if TypeId::of::<T>() != TypeId::of::<I24>()
-                && let Ok(result) = read_wav_direct::<T>(path)
-            {
-                return Ok(result);
-            }
-
-            // Mmap path: general fallback (type conversion, I24, big-endian, etc.)
-            let wav_file = WavFile::open_with_options(path, OpenOptions::default())?;
-            let info = wav_file.base_info()?;
-            let fmt_chunk = wav_file.fmt_chunk();
-            if fmt_chunk.format_code().is_adpcm() || fmt_chunk.companding().is_some() {
-                // Companded and ADPCM data are decoded to 16-bit linear PCM, then converted.
-                use crate::traits::AudioFileRead;
-                let interleaved_vec = wav_file.read::<T>()?.to_interleaved_vec();
-                return Ok((interleaved_vec, info));
-            }
-            let data_chunk = wav_file.data();
-            let sample_type = wav_file.sample_type();
-
-            let interleaved_vec = match sample_type {
-                ValidatedSampleType::U8 => data_chunk.read_samples::<u8, T>(),
-                ValidatedSampleType::I16 => data_chunk.read_samples::<i16, T>(),
-                ValidatedSampleType::I24 => data_chunk.read_samples::<I24, T>(),
-                ValidatedSampleType::I32 => data_chunk.read_samples::<i32, T>(),
-                ValidatedSampleType::F32 => data_chunk.read_samples::<f32, T>(),
-                ValidatedSampleType::F64 => data_chunk.read_samples::<f64, T>(),
-            }?;
-
-            Ok((interleaved_vec, info))
-        },
-        #[cfg(feature = "flac")]
-        FileType::FLAC => {
-            use crate::flac::FlacFile;
-            use crate::traits::{AudioFile, AudioFileRead};
-
-            let flac_file = FlacFile::open_with_options(path, OpenOptions::default())?;
-            let mut info = flac_file.base_info()?;
-            let channels = info.channels as usize;
-
-            // FLAC decode → planar layout: [ch0[0..frames], ch1[0..frames], ...]
-            // Stored as C-order Array2(channels, frames). A stream cut short holds fewer frames
-            // than STREAMINFO says: the decoded samples count.
-            let audio = flac_file.read::<T>()?.into_owned();
-            let frames = audio.samples_per_channel().get();
-            let total_samples = frames * channels;
-            info.total_samples = total_samples;
-            let planar = audio.as_slice().ok_or_else(|| {
-                AudioIOError::corrupted_data_simple(
-                    "FLAC decode produced non-contiguous data",
-                    "Cannot extract samples",
-                )
-            })?;
-
-            // Convert planar → interleaved so create_pyarray_fortran can reuse the WAV path.
-            let mut interleaved: Vec<T> = Vec::with_capacity(total_samples);
-            for f in 0..frames {
-                for c in 0..channels {
-                    interleaved.push(planar[c * frames + f]);
-                }
-            }
-
-            let nev = NonEmptyVec::try_from(interleaved)
-                .map_err(|_| AudioIOError::corrupted_data_simple("Empty FLAC file", "No samples decoded"))?;
-
-            Ok((nev, info))
-        },
-        #[cfg(feature = "aiff")]
-        FileType::AIFF => {
-            use crate::aiff::AiffFile;
-            use crate::traits::AudioFileRead;
-
-            let aiff_file = AiffFile::open_with_options(path, OpenOptions::default())?;
-            let info = aiff_file.base_info()?;
-            let interleaved_vec = aiff_file.read::<T>()?.to_interleaved_vec();
-            Ok((interleaved_vec, info))
-        },
-        #[cfg(feature = "opus")]
-        FileType::Opus => {
-            use crate::opus::OpusFile;
-            use crate::traits::AudioFileRead;
-
-            let opus_file = OpusFile::open_with_options(path, OpenOptions::default())?;
-            let info = opus_file.base_info()?;
-            let interleaved_vec = opus_file.read::<T>()?.to_interleaved_vec();
-            Ok((interleaved_vec, info))
-        },
-        other => Err(AudioIOError::unsupported_format(format!(
-            "Unsupported file format: {:?}",
-            other
-        ))),
-    }
-}
-
-/// Direct-read fast path for WAV files: parse header with BufReader (one read syscall for the
-/// first ≤8 KiB), then `read_exact` the audio payload straight into a fresh `Vec<T>`.
-///
-/// Only used when:
-/// - The file is a WAV file
-/// - `T` matches the file's native sample type (no conversion needed)
-/// - Platform is little-endian
-/// - `T` is not `I24` (I24 has non-standard in-memory layout)
-///
-/// Returns `Err` if any of these preconditions aren't met, so the caller can fall back
-/// to the general mmap path.
-#[cfg(target_endian = "little")]
-fn read_wav_direct<T>(path: &Path) -> AudioIOResult<(NonEmptyVec<T>, BaseAudioInfo)>
-where
-    T: StandardSample + 'static,
-{
-    use std::mem::size_of;
-
-    let file = std::fs::File::open(path).map_err(AudioIOError::from)?;
-    let mut reader = BufReader::with_capacity(65536, file);
-
-    let (info, _, encoding) = parse_wav_header_encoded(&mut reader)?;
-    if encoding != WavEncoding::Linear {
-        return Err(AudioIOError::unsupported_format(
-            "Companded or ADPCM data — use the general path to decode it",
-        ));
-    }
-
-    // Verify T matches the file's native sample type — otherwise fall back to mmap path.
-    let native_matches = match info.sample_type {
-        audio_samples::SampleType::U8 => TypeId::of::<T>() == TypeId::of::<u8>(),
-        audio_samples::SampleType::I16 => TypeId::of::<T>() == TypeId::of::<i16>(),
-        audio_samples::SampleType::I32 => TypeId::of::<T>() == TypeId::of::<i32>(),
-        audio_samples::SampleType::F32 => TypeId::of::<T>() == TypeId::of::<f32>(),
-        audio_samples::SampleType::F64 => TypeId::of::<T>() == TypeId::of::<f64>(),
-        _ => false,
-    };
-    if !native_matches {
-        return Err(AudioIOError::unsupported_format(
-            "Type mismatch — use mmap path for conversion",
-        ));
-    }
-
-    let total_samples = info.total_samples;
-    let byte_count = total_samples * size_of::<T>();
-
-    // Allocate Vec<T> and read the entire payload directly into its spare capacity.
-    let mut vec: Vec<T> = Vec::with_capacity(total_samples);
-
-    let bytes = unsafe { std::slice::from_raw_parts_mut(vec.as_mut_ptr().cast::<u8>(), byte_count) };
-
-    // No explicit seek needed: parsing the header leaves the BufReader positioned at the first
-    // byte of the data payload.
-    reader.read_exact(bytes).map_err(AudioIOError::from)?;
-    // Safety: T: Copy; read_exact has written every byte of the first total_samples elements.
-    unsafe { vec.set_len(total_samples) };
-
-    let nev = NonEmptyVec::try_from(vec)
-        .map_err(|_| AudioIOError::corrupted_data_simple("Empty WAV file", "No audio samples"))?;
-
-    Ok((nev, info))
+    let (format, src) = crate::registry::open(fp.as_ref());
+    read_interleaved_from::<T>(format, src)
 }
 
 /// Create PyArray from interleaved Vec with Fortran layout.
@@ -678,6 +555,9 @@ mod tests {
     use numpy::{PyReadonlyArray2, PyUntypedArrayMethods};
 
     use super::*;
+    use crate::traits::AudioFile;
+    use crate::types::OpenOptions;
+    use crate::wav::WavFile;
 
     /// Fails the test when the embedded Python has no NumPy. Tests that call this are ignored by
     /// default; `./numpy_tests.sh` runs them with a Python that has NumPy.
@@ -914,6 +794,66 @@ mod tests {
                 }
             }
             std::fs::remove_file(&path).ok();
+        });
+    }
+
+    /// A stereo 16-bit FLAC file at a temporary path with the extension `ext`, with its
+    /// interleaved samples.
+    #[cfg(feature = "flac")]
+    fn flac_case(name: &str, ext: &str) -> (std::path::PathBuf, Vec<i16>) {
+        use audio_samples::{AudioSamples, sample_rate};
+        let frames = 5000usize;
+        let left: Vec<i16> = (0..frames).map(|i| ((i * 7) % 2000) as i16 - 1000).collect();
+        let right: Vec<i16> = (0..frames).map(|i| ((i * 13) % 3000) as i16 - 1500).collect();
+        let planar = ndarray::Array2::from_shape_vec((2, frames), [left.clone(), right.clone()].concat())
+            .expect("shape the samples");
+        let audio = AudioSamples::new_multi_channel(planar, sample_rate!(16_000)).expect("make the audio");
+        let mut bytes = Vec::new();
+        crate::write_with(&mut bytes, &audio, FileType::FLAC).expect("encode");
+        let path = std::env::temp_dir().join(format!(
+            "asio_py_{name}_{}_{:?}.{ext}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, bytes).expect("write the test file");
+        let interleaved = left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]).collect();
+        (path, interleaved)
+    }
+
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "flac"))]
+    fn interleaved_reads_find_the_format_from_the_contents() {
+        // FLAC samples under a `.wav` name: the format comes from the first bytes, as for `read`.
+        let (path, expected) = flac_case("sniffed", "wav");
+        let (samples, info) = read_interleaved_with_info::<_, i16>(&path).expect("read");
+        assert_eq!(samples.into_vec(), expected);
+        assert_eq!(info.file_type, FileType::FLAC);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "flac"))]
+    #[ignore = "needs NumPy in the embedded Python; run ./numpy_tests.sh"]
+    fn array_reads_flac_whatever_the_extension() {
+        Python::initialize();
+        Python::attach(|py| {
+            require_numpy(py);
+            for ext in ["flac", "wav", "bin"] {
+                let (path, expected) = flac_case("array_flac", ext);
+                let (array, info) = read_pyarray::<_, i16>(py, &path).expect("read_pyarray");
+                let ro: PyReadonlyArray2<i16> = array.bind(py).readonly();
+                let nd = ro.as_array();
+                assert_eq!(nd.shape(), &[2, 5000], "{ext}");
+                assert_eq!(info.file_type, FileType::FLAC);
+                for f in 0..5000 {
+                    for c in 0..2 {
+                        assert_eq!(nd[[c, f]], expected[f * 2 + c], "{ext}");
+                    }
+                }
+                let (array, _) = read_pyarray::<_, f32>(py, &path).expect("read_pyarray f32");
+                assert_eq!(array.bind(py).shape(), &[2, 5000]);
+                std::fs::remove_file(&path).ok();
+            }
         });
     }
 

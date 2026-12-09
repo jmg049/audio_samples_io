@@ -277,6 +277,9 @@ pub use crate::streaming::StreamedAudioReader;
 pub use crate::streaming::StreamedAudioWriter;
 
 mod fastio;
+mod registry;
+#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
+use crate::registry::Backend;
 #[cfg(feature = "wav")]
 pub use crate::fastio::{StreamPlan, StreamReader, stream_plan};
 pub use crate::fastio::{set_thread_limit, thread_limit};
@@ -301,7 +304,7 @@ pub use audio_samples::operations::ResamplingQuality;
 #[cfg(feature = "resampling")]
 pub use audio_samples::resample;
 use audio_samples::{
-    AudioSamples, AudioTypeConversion,
+    AudioSamples,
     traits::{ConvertFrom, ConvertTo, StandardSample},
 };
 
@@ -341,69 +344,15 @@ impl<WS> WriteSeek for WS where WS: Write + Seek {}
 /// does not map the file. This is much cheaper than [`info`] when only the sample type is
 /// needed, such as when choosing the type to read into.
 pub fn peek_native_type<P: AsRef<Path>>(fp: P) -> AudioIOResult<ValidatedSampleType> {
-    let path = fp.as_ref();
-
-    match FileType::detect(path) {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled to peek WAV files",
-            ));
-
-            #[cfg(feature = "wav")]
-            {
-                use crate::wav::wav_file::parse_wav_header_streaming;
-                let file = File::open(path)?;
-                let mut reader = BufReader::with_capacity(4096, file);
-                let (info, _) = parse_wav_header_streaming(&mut reader)?;
-                ValidatedSampleType::try_from(info.sample_type).map_err(|_| {
-                    AudioIOError::unsupported_format(format!("Unsupported native sample type: {:?}", info.sample_type))
-                })
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled to peek FLAC files",
-            ));
-
-            #[cfg(feature = "flac")]
-            {
-                use crate::flac::FlacFile;
-                use crate::traits::{AudioFile, AudioFileMetadata};
-                let flac_file = FlacFile::open_with_options(path, OpenOptions::default())?;
-                let info = flac_file.base_info()?;
-                ValidatedSampleType::try_from(info.sample_type).map_err(|_| {
-                    AudioIOError::unsupported_format(format!("Unsupported native sample type: {:?}", info.sample_type))
-                })
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled to peek AIFF files",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                let aiff_file = AiffFile::open_metadata(path)?;
-                Ok(aiff_file.sample_type())
-            }
-        },
-        // Opus decodes to f32; the file need not be read to know it.
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'opus' feature must be enabled to peek Opus files",
-            ));
-
-            #[cfg(feature = "opus")]
-            Ok(ValidatedSampleType::F32)
-        },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+    let (format, src) = registry::open(fp.as_ref());
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
+    let _ = src;
+    registry::dispatch!(format,
+        B => B::native_type(src?),
+        other => Err(AudioIOError::unsupported_format(format!(
             "peek_native_type does not support: {other:?}"
         ))),
-    }
+    )
 }
 
 /// Reads the format information of an audio file (sample rate, channels, sample type,
@@ -416,68 +365,15 @@ pub fn peek_native_type<P: AsRef<Path>>(fp: P) -> AudioIOResult<ValidatedSampleT
 ///
 /// An I/O error, a file that does not parse, or a format whose feature is not enabled.
 pub fn info<P: AsRef<Path>>(fp: P) -> AudioIOResult<BaseAudioInfo> {
-    let path = fp.as_ref();
-
-    match FileType::detect(path) {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled to read WAV files",
-            ));
-
-            #[cfg(feature = "wav")]
-            {
-                // Header only: the file is neither mapped nor read further.
-                use crate::wav::wav_file::parse_wav_header_streaming;
-                let file = File::open(path)?;
-                let mut reader = BufReader::with_capacity(4096, file);
-                let (info, _) = parse_wav_header_streaming(&mut reader)?;
-                Ok(info)
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled to read FLAC files",
-            ));
-
-            #[cfg(feature = "flac")]
-            {
-                use crate::flac::StreamedFlacFile;
-                use crate::traits::AudioFileMetadata;
-                let file = BufReader::with_capacity(4096, File::open(path)?);
-                let mut flac = StreamedFlacFile::new(file)?;
-                // When STREAMINFO leaves the length out, the end of the file gives it.
-                flac.find_length_from_end()?;
-                flac.base_info()
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled to read AIFF files",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                let aiff_file = AiffFile::open_metadata(path)?;
-                aiff_file.base_info()
-            }
-        },
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'opus' feature must be enabled to read Opus files",
-            ));
-
-            // The headers and the last page only.
-            #[cfg(feature = "opus")]
-            open_streamed_opus(path)?.base_info()
-        },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+    let (format, src) = registry::open(fp.as_ref());
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
+    let _ = src;
+    registry::dispatch!(format,
+        B => B::info(src?),
+        other => Err(AudioIOError::unsupported_format(format!(
             "Unsupported file format: {other:?}"
         ))),
-    }
+    )
 }
 
 /// Reads a whole audio file as samples of type `T`.
@@ -505,71 +401,15 @@ where
     P: AsRef<Path>,
     T: StandardSample + 'static,
 {
-    let path = fp.as_ref();
-
-    match FileType::detect(path) {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled to read WAV files",
-            ));
-
-            #[cfg(feature = "wav")]
-            {
-                #[cfg(all(any(unix, windows), target_endian = "little"))]
-                if let Some(samples) = crate::wav::wav_file::read_direct::<T>(path) {
-                    return Ok(samples);
-                }
-                let wav_file = WavFile::open_with_options(path, OpenOptions::default())?;
-                let samples = wav_file.read::<T>()?;
-                Ok(samples.into_owned())
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled to read FLAC files",
-            ));
-
-            #[cfg(feature = "flac")]
-            {
-                use crate::flac::FlacFile;
-                use crate::traits::{AudioFile, AudioFileRead};
-                let flac_file = FlacFile::open_with_options(path, OpenOptions::default())?;
-                let samples = flac_file.read::<T>()?;
-                Ok(samples.into_owned())
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled to read AIFF files",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                let aiff_file = AiffFile::open_with_options(path, OpenOptions::default())?;
-                let samples = aiff_file.read::<T>()?;
-                Ok(samples.into_owned())
-            }
-        },
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'opus' feature must be enabled to read Opus files",
-            ));
-
-            #[cfg(feature = "opus")]
-            {
-                let opus_file = OpusFile::open_with_options(path, OpenOptions::default())?;
-                let samples = opus_file.read::<T>()?;
-                Ok(samples.into_owned())
-            }
-        },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+    let (format, src) = registry::open(fp.as_ref());
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
+    let _ = src;
+    registry::dispatch!(format,
+        B => B::read::<T>(src?),
+        other => Err(AudioIOError::unsupported_format(format!(
             "Unsupported file format: {other:?}"
         ))),
-    }
+    )
 }
 
 /// Reads a whole audio file as samples of type `T` and resamples it to `target_sr`.
@@ -625,23 +465,9 @@ pub fn open_streamed<P>(fp: P) -> AudioIOResult<StreamedWavFile<BufReader<File>>
 where
     P: AsRef<Path>,
 {
-    let path = fp.as_ref();
-
-    match FileType::detect(path) {
-        FileType::WAV => {
-            let file = File::open(path)?;
-            let plan = stream_plan(&file);
-            // A standard buffered reader passes requests of its capacity and more straight through,
-            // so the large buffer of the `StreamPlan` is used only where the plan never reads
-            // straight into the caller's memory (off the disk on ext4 and xfs).
-            let capacity = if plan.direct_min == usize::MAX {
-                plan.buffer
-            } else {
-                8 * 1024
-            };
-            StreamedWavFile::new_with_len(BufReader::with_capacity(capacity, file), path.to_path_buf(), plan.len)
-        },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+    match registry::open(fp.as_ref()) {
+        (FileType::WAV, src) => wav::backend::open_buffered(src?),
+        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for streaming: {other:?}"
         ))),
     }
@@ -704,14 +530,9 @@ pub fn open_streamed_flac<P>(fp: P) -> AudioIOResult<StreamedFlacFile<BufReader<
 where
     P: AsRef<Path>,
 {
-    let path = fp.as_ref();
-    match FileType::detect(path) {
-        FileType::FLAC => {
-            let file = File::open(path)?;
-            let reader = BufReader::new(file);
-            StreamedFlacFile::new_with_path(reader, path.to_path_buf())
-        },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+    match registry::open(fp.as_ref()) {
+        (FileType::FLAC, src) => flac::backend::open_buffered(src?),
+        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for FLAC streaming: {other:?}"
         ))),
     }
@@ -771,13 +592,9 @@ pub fn open_streamed_opus<P>(fp: P) -> AudioIOResult<opus::StreamedOpusFile<BufR
 where
     P: AsRef<Path>,
 {
-    let path = fp.as_ref();
-    match FileType::detect(path) {
-        FileType::Opus => {
-            let reader = BufReader::new(File::open(path)?);
-            opus::StreamedOpusFile::new_with_path(reader, path.to_path_buf())
-        },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+    match registry::open(fp.as_ref()) {
+        (FileType::Opus, src) => opus::backend::open_buffered(src?),
+        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for Opus streaming: {other:?}"
         ))),
     }
@@ -808,13 +625,12 @@ pub fn open_streamed_opus_with_options<P>(
 where
     P: AsRef<Path>,
 {
-    let path = fp.as_ref();
-    match FileType::detect(path) {
-        FileType::Opus => {
-            let reader = BufReader::new(File::open(path)?);
-            opus::StreamedOpusFile::with_options(reader, path.to_path_buf(), options)
+    match registry::open(fp.as_ref()) {
+        (FileType::Opus, src) => {
+            let src = src?;
+            opus::StreamedOpusFile::with_options(BufReader::new(src.file), src.path.to_path_buf(), options)
         },
-        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+        (other, _) => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for Opus streaming: {other:?}"
         ))),
     }
@@ -886,55 +702,15 @@ pub fn open_streamed_any<P>(fp: P) -> AudioIOResult<StreamedAudioReader<BufReade
 where
     P: AsRef<Path>,
 {
-    let path = fp.as_ref();
-
-    match FileType::detect(path) {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled for WAV streaming",
-            ));
-
-            #[cfg(feature = "wav")]
-            Ok(StreamedAudioReader::Wav(open_streamed(path)?))
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled for FLAC streaming",
-            ));
-
-            #[cfg(feature = "flac")]
-            Ok(StreamedAudioReader::Flac(open_streamed_flac(path)?))
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled for AIFF streaming",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                let reader = BufReader::new(File::open(path)?);
-                Ok(StreamedAudioReader::Aiff(aiff::StreamedAiffFile::new_with_path(
-                    reader,
-                    path.to_path_buf(),
-                )?))
-            }
-        },
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'opus' feature must be enabled for Opus streaming",
-            ));
-
-            #[cfg(feature = "opus")]
-            Ok(StreamedAudioReader::Opus(open_streamed_opus(path)?))
-        },
+    let (format, src) = registry::open(fp.as_ref());
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
+    let _ = src;
+    registry::dispatch!(format,
+        B => B::open_stream(src?),
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format for streaming: {other:?}"
         ))),
-    }
+    )
 }
 
 /// Open an audio file for streaming reads, returning a trait object.
@@ -1118,80 +894,12 @@ where
     W: WriteSeek,
     T: StandardSample + 'static,
 {
-    match format {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            {
-                let _ = (writer, channels, sample_rate);
-                Err(AudioIOError::missing_feature(
-                    "'wav' feature must be enabled for WAV streaming writes",
-                ))
-            }
-            #[cfg(feature = "wav")]
-            {
-                Ok(StreamedAudioWriter::Wav(wav_writer_for_type::<T, W>(
-                    writer,
-                    channels,
-                    sample_rate,
-                )?))
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            {
-                let _ = (writer, channels, sample_rate);
-                Err(AudioIOError::missing_feature(
-                    "'flac' feature must be enabled for FLAC streaming writes",
-                ))
-            }
-            #[cfg(feature = "flac")]
-            {
-                Ok(StreamedAudioWriter::Flac(flac_writer_for_type::<T, W>(
-                    writer,
-                    channels,
-                    sample_rate,
-                )?))
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            {
-                let _ = (writer, channels, sample_rate);
-                Err(AudioIOError::missing_feature(
-                    "'aiff' feature must be enabled for AIFF streaming writes",
-                ))
-            }
-            #[cfg(feature = "aiff")]
-            {
-                Ok(StreamedAudioWriter::Aiff(aiff::StreamedAiffWriter::new(
-                    writer,
-                    channels,
-                    sample_rate,
-                    validated_sample_type_of::<T>()?,
-                )?))
-            }
-        },
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            {
-                let _ = (writer, channels, sample_rate);
-                Err(AudioIOError::missing_feature(
-                    "'opus' feature must be enabled for Opus streaming writes",
-                ))
-            }
-            #[cfg(feature = "opus")]
-            {
-                Ok(StreamedAudioWriter::Opus(opus::StreamedOpusWriter::new(
-                    writer,
-                    channels,
-                    sample_rate,
-                )?))
-            }
-        },
+    registry::dispatch!(format,
+        B => B::create_stream::<T, W>(writer, channels, sample_rate),
         other => Err(AudioIOError::unsupported_format(format!(
             "Unsupported output format for streaming write: {other:?}"
         ))),
-    }
+    )
 }
 
 /// Create a streaming FLAC writer to a file path.
@@ -1378,18 +1086,8 @@ where
     opus::StreamedOpusWriter::new(writer, channels, sample_rate)
 }
 
-/// Construct a [`StreamedFlacWriter`] for sample type `T` at the default compression level.
-///
-/// Shared by [`create_streamed_flac`] and [`create_streamed_flac_writer`].
 #[cfg(feature = "flac")]
-fn flac_writer_for_type<T, W>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedFlacWriter<W>>
-where
-    T: StandardSample + 'static,
-    W: WriteSeek,
-{
-    let sample_type = validated_sample_type_of::<T>()?;
-    StreamedFlacWriter::new(writer, channels, sample_rate, sample_type, CompressionLevel::default())
-}
+use crate::flac::backend::writer_for_type as flac_writer_for_type;
 
 /// Create a streaming WAV writer to any `WriteSeek` destination.
 ///
@@ -1404,33 +1102,12 @@ where
     wav_writer_for_type::<T, W>(writer, channels, sample_rate)
 }
 
-/// Dispatch to the appropriate `StreamedWavWriter` constructor based on `T`.
-///
-/// Shared by `create_streamed` and `create_streamed_writer` to avoid duplication.
 #[cfg(feature = "wav")]
-fn wav_writer_for_type<T, W>(writer: W, channels: u16, sample_rate: u32) -> AudioIOResult<StreamedWavWriter<W>>
-where
-    T: StandardSample + 'static,
-    W: WriteSeek,
-{
-    use audio_samples::I24;
-    let type_id = TypeId::of::<T>();
-    match type_id {
-        id if id == TypeId::of::<u8>() => StreamedWavWriter::new_u8(writer, channels, sample_rate),
-        id if id == TypeId::of::<i16>() => StreamedWavWriter::new_i16(writer, channels, sample_rate),
-        id if id == TypeId::of::<I24>() => StreamedWavWriter::new_i24(writer, channels, sample_rate),
-        id if id == TypeId::of::<i32>() => StreamedWavWriter::new_i32(writer, channels, sample_rate),
-        id if id == TypeId::of::<f32>() => StreamedWavWriter::new_f32(writer, channels, sample_rate),
-        id if id == TypeId::of::<f64>() => StreamedWavWriter::new_f64(writer, channels, sample_rate),
-        _ => Err(AudioIOError::unsupported_format(format!(
-            "No WAV encoding for sample type (TypeId: {type_id:?})"
-        ))),
-    }
-}
+use crate::wav::backend::writer_for_type as wav_writer_for_type;
 
 /// Map a Rust sample type to its [`ValidatedSampleType`].
 #[cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
-fn validated_sample_type_of<T>() -> AudioIOResult<ValidatedSampleType>
+pub(crate) fn validated_sample_type_of<T>() -> AudioIOResult<ValidatedSampleType>
 where
     T: StandardSample + 'static,
 {
@@ -1506,63 +1183,15 @@ pub fn open<P>(fp: P) -> AudioIOResult<Box<dyn AudioFile>>
 where
     P: AsRef<Path>,
 {
-    let path = fp.as_ref();
-
-    match FileType::detect(path) {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled to open WAV files",
-            ));
-
-            #[cfg(feature = "wav")]
-            {
-                let wav_file = WavFile::open_with_options(path, OpenOptions::default())?;
-                Ok(Box::new(wav_file))
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled to open FLAC files",
-            ));
-
-            #[cfg(feature = "flac")]
-            {
-                use crate::flac::FlacFile;
-                use crate::traits::AudioFile;
-                let flac_file = FlacFile::open_with_options(path, OpenOptions::default())?;
-                Ok(Box::new(flac_file))
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled to open AIFF files",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                let aiff_file = AiffFile::open_with_options(path, OpenOptions::default())?;
-                Ok(Box::new(aiff_file))
-            }
-        },
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'opus' feature must be enabled to open Opus files",
-            ));
-
-            #[cfg(feature = "opus")]
-            {
-                let opus_file = OpusFile::open_with_options(path, OpenOptions::default())?;
-                Ok(Box::new(opus_file))
-            }
-        },
+    let (format, src) = registry::open(fp.as_ref());
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
+    let _ = src;
+    registry::dispatch!(format,
+        B => B::open_file(src?),
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported file format: {other:?}"
         ))),
-    }
+    )
 }
 
 /// Writes audio to a file, in the format named by the file's extension (`.wav`,
@@ -1620,71 +1249,16 @@ where
     #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
     let _ = (audio, opts);
 
-    match FileType::from_path(path) {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled to write WAV files",
-            ));
-
-            #[cfg(feature = "wav")]
-            {
-                let mut file = fastio::open_for_overwrite(path)?;
-                crate::wav::wav_file::write_wav_file(&mut file, audio, opts, &crate::wav::WavMetadata::default())?;
-                Ok(fastio::finish_overwrite(&mut file)?)
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled to write FLAC files",
-            ));
-
-            #[cfg(feature = "flac")]
-            {
-                let mut file = fastio::open_for_overwrite(path)?;
-                crate::flac::flac_file::write_flac_file::<T, T>(
-                    &mut file,
-                    opts.write_buf_capacity,
-                    audio,
-                    CompressionLevel::default(),
-                    true,
-                )?;
-                Ok(fastio::finish_overwrite(&mut file)?)
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled to write AIFF files",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                let mut file = fastio::open_for_overwrite(path)?;
-                let buf_writer = std::io::BufWriter::with_capacity(opts.write_buf_capacity, &mut file);
-                crate::aiff::write_aiff(buf_writer, audio)?;
-                Ok(fastio::finish_overwrite(&mut file)?)
-            }
-        },
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'opus' feature must be enabled to write Opus files",
-            ));
-
-            #[cfg(feature = "opus")]
-            {
-                let mut file = fastio::open_for_overwrite(path)?;
-                let buf_writer = std::io::BufWriter::with_capacity(opts.write_buf_capacity, &mut file);
-                crate::opus::write_opus(buf_writer, audio, crate::opus::DEFAULT_BITRATE)?;
-                Ok(fastio::finish_overwrite(&mut file)?)
-            }
+    registry::dispatch!(FileType::from_path(path),
+        B => {
+            let mut file = fastio::open_for_overwrite(path)?;
+            B::write_file(&mut file, audio, opts)?;
+            Ok(fastio::finish_overwrite(&mut file)?)
         },
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported format: {other:?}"
         ))),
-    }
+    )
 }
 
 /// Write audio to a file as samples of type `U`, converting each block as it is written.
@@ -1708,22 +1282,19 @@ where
     U: StandardSample + 'static,
 {
     let path = fp.as_ref();
-    match FileType::from_path(path) {
-        #[cfg(feature = "wav")]
-        FileType::WAV => {
+    #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
+    let _ = (audio, opts);
+
+    registry::dispatch!(FileType::from_path(path),
+        B => {
             let mut file = fastio::open_for_overwrite(path)?;
-            crate::wav::wav_file::write_wav_file_as::<T, U>(
-                &mut file,
-                audio,
-                opts,
-                &crate::wav::WavMetadata::default(),
-            )?;
+            B::write_file_as::<T, U>(&mut file, audio, opts)?;
             Ok(fastio::finish_overwrite(&mut file)?)
         },
-        #[cfg(feature = "flac")]
-        FileType::FLAC => write_flac_file_as::<U, _, T>(path, audio, opts, CompressionLevel::default(), true),
-        _ => write_with_options(path, &audio.to_format::<U>(), opts),
-    }
+        other => Err(crate::error::AudioIOError::unsupported_format(format!(
+            "Unsupported format: {other:?}"
+        ))),
+    )
 }
 
 /// Write a FLAC file of samples of type `U`, converting each block as it is encoded. With `md5`
@@ -1844,61 +1415,16 @@ where
     T: StandardSample + 'static,
     W: Write,
 {
-    // Only the WAV writer takes options; with no format compiled in, nothing is written.
-    #[cfg(not(feature = "wav"))]
-    let _ = opts;
+    // With no format compiled in, nothing is written.
     #[cfg(not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")))]
-    let _ = (writer, audio);
+    let _ = (writer, audio, opts);
 
-    match format {
-        FileType::WAV => {
-            #[cfg(not(feature = "wav"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'wav' feature must be enabled to write WAV files",
-            ));
-
-            #[cfg(feature = "wav")]
-            {
-                crate::wav::wav_file::write_wav(writer, audio, opts)
-            }
-        },
-        FileType::FLAC => {
-            #[cfg(not(feature = "flac"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'flac' feature must be enabled to write FLAC files",
-            ));
-
-            #[cfg(feature = "flac")]
-            {
-                crate::flac::write_flac(writer, audio, CompressionLevel::default())
-            }
-        },
-        FileType::AIFF => {
-            #[cfg(not(feature = "aiff"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'aiff' feature must be enabled to write AIFF files",
-            ));
-
-            #[cfg(feature = "aiff")]
-            {
-                crate::aiff::write_aiff(writer, audio)
-            }
-        },
-        FileType::Opus => {
-            #[cfg(not(feature = "opus"))]
-            return Err(crate::error::AudioIOError::missing_feature(
-                "'opus' feature must be enabled to write Opus files",
-            ));
-
-            #[cfg(feature = "opus")]
-            {
-                crate::opus::write_opus(writer, audio, crate::opus::DEFAULT_BITRATE)
-            }
-        },
+    registry::dispatch!(format,
+        B => B::write_to(writer, audio, opts),
         other => Err(crate::error::AudioIOError::unsupported_format(format!(
             "Unsupported format for write_with: {other:?}"
         ))),
-    }
+    )
 }
 
 #[cfg(all(test, feature = "wav"))]

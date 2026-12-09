@@ -2,7 +2,6 @@
 //! small window instead of a mapping.
 
 use std::fs::File;
-use std::path::Path;
 use std::sync::Mutex;
 
 use audio_samples::traits::StandardSample;
@@ -167,7 +166,7 @@ where
 ///
 /// `out` must be valid for writes of `channels * total` values of `T`, and aligned.
 pub(crate) unsafe fn decode_planar_file<T>(
-    path: &Path,
+    file: &File,
     start: u64,
     end: u64,
     info: &StreamInfo,
@@ -182,15 +181,12 @@ where
     if channels == 0 || block == 0 {
         return false;
     }
-    let Ok(file) = File::open(path) else {
-        return false;
-    };
     let compressed = end.saturating_sub(start);
     let base = out as usize;
     let bits = info.bits_per_sample;
     let permit = ThreadsPermit::try_acquire();
     let wanted = decode_threads().min(compressed as usize / MIN_BYTES_PER_THREAD).max(1);
-    let threads = if crate::fastio::range_is_cold(&file, start, compressed as usize) {
+    let threads = if crate::fastio::range_is_cold(file, start, compressed as usize) {
         1
     } else {
         permit.threads(wanted)
@@ -198,14 +194,14 @@ where
     let mut own = Workspace::new(channels, block, bits);
     if threads < 2 {
         // SAFETY: the caller's guarantee covers the whole output.
-        return unsafe { decode_range::<T>(&file, &mut own, info, start, u64::MAX, 0, total, base, total) };
+        return unsafe { decode_range::<T>(file, &mut own, info, start, u64::MAX, 0, total, base, total) };
     }
 
     let mut starts: Vec<(u64, u64)> = Vec::with_capacity(threads + 1);
     starts.push((start, 0));
     for t in 1..threads as u64 {
         let Some(found) = next_frame_in_file(
-            &file,
+            file,
             &mut own.window,
             start + compressed / threads as u64 * t,
             end,
@@ -233,7 +229,7 @@ where
         .map(|_| Mutex::new(Workspace::new(channels, block, bits)))
         .collect();
     let workers = workers.as_slice();
-    let file_ref = &file;
+    let file_ref = file;
 
     run_on_threads(ranges, |index| {
         let (at, first) = spots[index];

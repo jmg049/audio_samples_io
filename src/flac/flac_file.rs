@@ -500,6 +500,18 @@ impl<'a> AudioFile for FlacFile<'a> {
     {
         let path = fp.as_ref().to_path_buf();
         let file = File::open(&path)?;
+        Self::from_file(file, path, options)
+    }
+
+    fn len(&self) -> u64 {
+        self.data_source.len() as u64
+    }
+}
+
+impl<'a> FlacFile<'a> {
+    /// Parse an open FLAC file, mapped or read into memory as `options` say.
+    #[deny(clippy::indexing_slicing)]
+    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> AudioIOResult<Self> {
         let file_size = file.metadata()?.len();
 
         if file_size > MAX_FLAC_SIZE {
@@ -604,10 +616,6 @@ impl<'a> AudioFile for FlacFile<'a> {
             sample_type,
             total_samples,
         })
-    }
-
-    fn len(&self) -> u64 {
-        self.data_source.len() as u64
     }
 }
 

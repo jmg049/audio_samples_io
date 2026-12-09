@@ -304,7 +304,18 @@ impl<'a> AudioFile for WavFile<'a> {
     {
         let path = fp.as_ref().to_path_buf();
         let file = File::open(&path)?;
+        Self::from_file(file, path, options)
+    }
 
+    fn len(&self) -> u64 {
+        self.data_source.len() as u64
+    }
+}
+
+impl<'a> WavFile<'a> {
+    /// Parse an open WAV file, mapped or read into memory as `options` say.
+    #[deny(clippy::indexing_slicing)]
+    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> AudioIOResult<Self> {
         let file_size = file.metadata()?.len();
 
         let use_mmap = options.use_memory_map && file_size <= MAX_MMAP_SIZE;
@@ -512,10 +523,6 @@ impl<'a> AudioFile for WavFile<'a> {
         };
 
         Ok(wav_file)
-    }
-
-    fn len(&self) -> u64 {
-        self.data_source.len() as u64
     }
 }
 
@@ -1147,127 +1154,26 @@ where
     Ok(())
 }
 
-/// Bytes read at once for a WAV header; more are read only for a longer header.
-#[cfg(any(unix, windows))]
-const HEADER_READ_BYTES: usize = 4096;
-
-/// A WAV header read with one positioned read where it fits in [`HEADER_READ_BYTES`]. A buffered
-/// reader would read again for every seek past a chunk.
-#[cfg(any(unix, windows))]
-struct HeaderReader<'a> {
-    file: &'a File,
-    prefix: &'a [u8],
-    pos: u64,
-    len: u64,
-}
-
-#[cfg(any(unix, windows))]
-impl Read for HeaderReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.pos < self.prefix.len() as u64 {
-            let start = self.pos as usize;
-            let n = buf.len().min(self.prefix.len() - start);
-            buf[..n].copy_from_slice(&self.prefix[start..start + n]);
-            self.pos += n as u64;
-            return Ok(n);
-        }
-        let n = crate::fastio::FileAt {
-            file: self.file,
-            offset: self.pos,
-        }
-        .read(buf)?;
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
-#[cfg(any(unix, windows))]
-impl Seek for HeaderReader<'_> {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        let target = match to {
-            SeekFrom::Start(n) => Some(n),
-            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
-            SeekFrom::End(d) => self.len.checked_add_signed(d),
-        };
-        self.pos = target.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        Ok(self.pos)
-    }
-}
-
-/// Open a WAV file for a whole-file read: its header, where its samples start, and the open file.
-///
-/// The header comes from one read of its first 4 KiB. A buffered reader would read again after
-/// every seek past a chunk, and each of those reads moves the kernel's readahead window, which
-/// makes cold reads slower.
-#[cfg(any(unix, windows))]
-pub(crate) fn open_wav_data(path: &Path) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding, File)> {
-    let file = File::open(path)?;
-    let len = file.metadata()?.len();
-    let (info, offset, encoding) = wav_header_of(&file, len)?;
-    Ok((info, offset, encoding, file))
-}
-
-/// The header of an open WAV file of `len` bytes and where its samples start, from one read of its
-/// first 4 KiB; see [`open_wav_data`].
-#[cfg(any(unix, windows))]
-pub(crate) fn wav_header_of(file: &File, len: u64) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
-    let mut prefix = [0u8; HEADER_READ_BYTES];
-    let filled = crate::fastio::read_full(&mut crate::fastio::FileAt { file, offset: 0 }, &mut prefix)?;
-    wav_header_from(&prefix[..filled], file, len)
-}
-
 /// The header of a WAV file of `len` bytes from `prefix`, its first bytes, and where its samples
-/// start. A header longer than the prefix is read on from `file`.
-#[cfg(any(unix, windows))]
+/// start. A header longer than the prefix is read on from `file` with positioned reads.
 pub(crate) fn wav_header_from(
     prefix: &[u8],
     file: &File,
     len: u64,
 ) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
-    let mut reader = HeaderReader {
-        file,
-        prefix,
-        pos: 0,
-        len,
-    };
-    parse_wav_header_encoded(&mut reader)
-}
-
-/// Open a WAV file for a whole-file read: its header, where its samples start, and the open file.
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn open_wav_data(path: &Path) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding, File)> {
-    let mut reader = BufReader::with_capacity(4096, File::open(path)?);
-    let (info, offset, encoding) = parse_wav_header_encoded(&mut reader)?;
-    Ok((info, offset, encoding, reader.into_inner()))
-}
-
-/// The header of a WAV file from its first bytes and where its samples start.
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn wav_header_from(
-    _prefix: &[u8],
-    file: &File,
-    len: u64,
-) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
-    wav_header_of(file, len)
-}
-
-/// The header of an open WAV file and where its samples start.
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn wav_header_of(file: &File, _len: u64) -> AudioIOResult<(BaseAudioInfo, u64, WavEncoding)> {
-    let mut reader = BufReader::with_capacity(4096, file);
-    reader.seek(SeekFrom::Start(0))?;
-    parse_wav_header_encoded(&mut reader)
+    parse_wav_header_encoded(&mut crate::registry::PrefixedReader::new(file, prefix, len))
 }
 
 /// Read a PCM or float WAV file into memory without mapping it, on several threads when large.
-/// `None` when the file needs the general path: a compressed format, or anything unusual about
-/// it, which that path reports properly.
+/// `head` holds the file's first bytes and `len` its length. `None` when the file needs the
+/// general path: a compressed format, or anything unusual about it, which that path reports
+/// properly.
 #[cfg(all(any(unix, windows), target_endian = "little"))]
-pub(crate) fn read_direct<T>(path: &Path) -> Option<AudioSamples<'static, T>>
+pub(crate) fn read_direct<T>(file: &File, head: &[u8], len: u64) -> Option<AudioSamples<'static, T>>
 where
     T: StandardSample + 'static,
 {
-    let (info, offset, encoding, file) = open_wav_data(path).ok()?;
+    let (info, offset, encoding) = wav_header_from(head, file, len).ok()?;
     if encoding != WavEncoding::Linear {
         return None;
     }
@@ -1282,11 +1188,11 @@ where
         // SAFETY: the capacity holds `total` samples; they are only read after this fills them.
         let bytes =
             unsafe { std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast::<u8>(), total * mem::size_of::<T>()) };
-        crate::fastio::read_exact_at_parallel(&file, offset, bytes).ok()?;
+        crate::fastio::read_exact_at_parallel(file, offset, bytes).ok()?;
     } else {
         // SAFETY: as above; T is a plain numeric type that the conversion only writes.
         let out = unsafe { std::slice::from_raw_parts_mut(samples.as_mut_ptr(), total) };
-        let read = crate::wav::streaming::read_converted_parallel(&file, offset, file_type, out, channels).ok()?;
+        let read = crate::wav::streaming::read_converted_parallel(file, offset, file_type, out, channels).ok()?;
         if read != total {
             return None;
         }

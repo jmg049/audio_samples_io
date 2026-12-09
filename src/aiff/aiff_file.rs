@@ -357,6 +357,21 @@ impl<'a> AudioFile for AiffFile<'a> {
     fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> AudioIOResult<Self> {
         let path = fp.as_ref().to_path_buf();
         let file = std::fs::File::open(&path)?;
+        Self::from_file(file, path, options)
+    }
+
+    fn len(&self) -> u64 {
+        self.data_source.len() as u64
+    }
+
+    fn is_empty(&self) -> bool {
+        self.data_source.len() == 0
+    }
+}
+
+impl<'a> AiffFile<'a> {
+    /// Parse an open AIFF file, mapped or read into memory as `options` say.
+    pub(crate) fn from_file(file: std::fs::File, path: PathBuf, options: OpenOptions) -> AudioIOResult<Self> {
         let file_size = file.metadata()?.len();
 
         let data_source = if options.use_memory_map && file_size <= crate::MAX_MMAP_SIZE {
@@ -370,14 +385,6 @@ impl<'a> AudioFile for AiffFile<'a> {
         };
 
         Self::parse(data_source, path)
-    }
-
-    fn len(&self) -> u64 {
-        self.data_source.len() as u64
-    }
-
-    fn is_empty(&self) -> bool {
-        self.data_source.len() == 0
     }
 }
 

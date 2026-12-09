@@ -39,6 +39,7 @@
 //! Reading supports every channel mapping, so files with more than two channels read. Writing
 //! supports one or two channels.
 
+pub(crate) mod backend;
 pub mod opus_file;
 pub mod streaming;
 pub mod streaming_writer;

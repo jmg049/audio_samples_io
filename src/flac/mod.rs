@@ -28,6 +28,7 @@
 //! # Ok::<(), audio_samples_io::error::AudioIOError>(())
 //! ```
 
+pub(crate) mod backend;
 pub mod crc;
 pub mod data;
 pub mod error;
