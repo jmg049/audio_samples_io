@@ -83,6 +83,7 @@ impl Backend for FlacBackend {
     where
         T: StandardSample + 'static,
     {
+        opts.check_codec(crate::Format::Flac, &[crate::Codec::Flac])?;
         let (buffer, level, md5) = (opts.get_buffer_bytes(), opts.get_flac_level()?, opts.get_flac_md5());
         match store(opts)? {
             Store::Native => crate::flac::flac_file::write_flac_file::<T, T>(file, buffer, audio, level, md5),
@@ -96,6 +97,7 @@ impl Backend for FlacBackend {
         T: StandardSample + 'static,
         W: Write,
     {
+        opts.check_codec(crate::Format::Flac, &[crate::Codec::Flac])?;
         let (level, md5) = (opts.get_flac_level()?, opts.get_flac_md5());
         match store(opts)? {
             Store::Native => crate::flac::flac_file::write_flac_to::<W, T, T>(writer, audio, level, md5),
@@ -114,6 +116,7 @@ impl Backend for FlacBackend {
         T: StandardSample + 'static,
         W: WriteSeek,
     {
+        opts.check_codec(crate::Format::Flac, &[crate::Codec::Flac])?;
         let sample_type = match store(opts)? {
             Store::Native => crate::validated_sample_type_of::<T>()?,
             Store::Bits16 => ValidatedSampleType::I16,

@@ -54,11 +54,11 @@ pub fn info<P: AsRef<Path>>(path: P) -> Result<AudioInfo> {
     info_with(path, &ReadOptions::default())
 }
 
-/// [`info`] with options: a forced format, or the rate Opus decodes at.
+/// [`info()`] with options: a forced format, or the rate Opus decodes at.
 ///
 /// # Errors
 ///
-/// As [`info`].
+/// As [`info()`].
 pub fn info_with<P: AsRef<Path>>(path: P, opts: &ReadOptions) -> Result<AudioInfo> {
     let (found, src) = registry::open(path.as_ref());
     registry::dispatch!(read_format(found, opts), B => B::info(src?, opts))
@@ -90,7 +90,7 @@ where
     read_with(path, &ReadOptions::default())
 }
 
-/// [`read`] with options: part of the file ([`ReadOptions::frames`]), a forced format, the rate
+/// [`read()`] with options: part of the file ([`ReadOptions::frames`]), a forced format, the rate
 /// Opus decodes at.
 ///
 /// A frame range gives the same samples as the same slice of a full read, decoding only what it
@@ -108,7 +108,7 @@ where
 ///
 /// # Errors
 ///
-/// As [`read`], and [`Error::InvalidInput`] for a range that starts at or past the end.
+/// As [`read()`], and [`Error::InvalidInput`] for a range that starts at or past the end.
 pub fn read_with<P, T>(path: P, opts: &ReadOptions) -> Result<AudioSamples<'static, T>>
 where
     P: AsRef<Path>,
@@ -184,7 +184,7 @@ where
     write_with(path, audio, &WriteOptions::default())
 }
 
-/// [`write`] with options: the stored encoding, the format, the FLAC level, the lossy bit rate,
+/// [`write()`] with options: the stored encoding, the format, the FLAC level, the lossy bit rate,
 /// WAV metadata and more; see [`WriteOptions`].
 ///
 /// Samples stored in another type are converted block by block as they are written, with no copy
@@ -192,7 +192,7 @@ where
 ///
 /// # Errors
 ///
-/// As [`write`], and [`Error::Unsupported`] for an encoding the format cannot store.
+/// As [`write()`], and [`Error::Unsupported`] for an encoding the format cannot store.
 pub fn write_with<P, T>(path: P, audio: &AudioSamples<T>, opts: &WriteOptions) -> Result<()>
 where
     P: AsRef<Path>,

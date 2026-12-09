@@ -89,9 +89,7 @@ fn drain<S: AudioReader>(stream: &mut S, chunk: NonZeroUsize) -> BenchResult<usi
 }
 
 fn read_path(asset: &Asset, chunk: NonZeroUsize) -> BenchResult<usize> {
-    match asset.path.extension().and_then(|e| e.to_str()) {
-        _ => drain(&mut audio_samples_io::open_stream(&asset.path)?, chunk),
-    }
+    drain(&mut audio_samples_io::open_stream(&asset.path)?, chunk)
 }
 
 fn read_memory(asset: &Asset, chunk: NonZeroUsize) -> BenchResult<usize> {

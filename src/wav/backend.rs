@@ -109,6 +109,7 @@ impl Backend for WavBackend {
     where
         T: StandardSample + 'static,
     {
+        opts.check_codec(crate::Format::Wav, &[crate::Codec::Pcm, crate::Codec::Float])?;
         let metadata = metadata(opts);
         with_encoding!(encoding_for::<T>(opts)?, U => {
             crate::wav::wav_file::write_wav_file_as::<T, U>(file, audio, opts, &metadata)
@@ -120,6 +121,7 @@ impl Backend for WavBackend {
         T: StandardSample + 'static,
         W: Write,
     {
+        opts.check_codec(crate::Format::Wav, &[crate::Codec::Pcm, crate::Codec::Float])?;
         let metadata = metadata(opts);
         with_encoding!(encoding_for::<T>(opts)?, U => {
             crate::wav::wav_file::write_wav_as::<T, U, W>(writer, audio, opts, &metadata)
@@ -136,6 +138,7 @@ impl Backend for WavBackend {
         T: StandardSample + 'static,
         W: WriteSeek,
     {
+        opts.check_codec(crate::Format::Wav, &[crate::Codec::Pcm, crate::Codec::Float])?;
         let mut stream = with_encoding!(encoding_for::<T>(opts)?, U => {
             writer_for_type::<U, W>(writer, channels, sample_rate)?
         });

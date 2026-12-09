@@ -59,6 +59,7 @@ impl Backend for AiffBackend {
     where
         T: StandardSample + 'static,
     {
+        opts.check_codec(crate::Format::Aiff, &[crate::Codec::Pcm, crate::Codec::Float])?;
         Self::write_to(BufWriter::with_capacity(opts.get_buffer_bytes(), file), audio, opts)
     }
 
@@ -67,6 +68,7 @@ impl Backend for AiffBackend {
         T: StandardSample + 'static,
         W: Write,
     {
+        opts.check_codec(crate::Format::Aiff, &[crate::Codec::Pcm, crate::Codec::Float])?;
         let encoding = encoding_for::<T>(opts)?;
         if encoding == Encoding::of(crate::validated_sample_type_of::<T>()?) {
             return write_aiff(writer, audio);
@@ -88,6 +90,7 @@ impl Backend for AiffBackend {
         T: StandardSample + 'static,
         W: WriteSeek,
     {
+        opts.check_codec(crate::Format::Aiff, &[crate::Codec::Pcm, crate::Codec::Float])?;
         Ok(StreamedAudioWriter::Aiff(StreamedAiffWriter::new(
             writer,
             channels,

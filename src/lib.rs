@@ -1,4 +1,4 @@
-//! Read and write audio files as [`AudioSamples`].
+//! Read and write audio files as [`AudioSamples`](audio_samples::AudioSamples).
 //!
 //! This crate is the file layer of [`audio_samples`]: it decodes a file into an
 //! `AudioSamples<T>` at the sample type you ask for, and encodes an `AudioSamples` back into a
@@ -89,7 +89,7 @@
 //! | `opus` (default) | Ogg Opus, through the `ruopus` codec |
 //! | `full` | `opus` and `flac-parallel` |
 //! | `flac-parallel` | Encodes FLAC frames on rayon's global thread pool |
-//! | `numpy` | [`python`]: reads into NumPy arrays |
+//! | `numpy` | The `python` module: reads into NumPy arrays |
 //! | `resampling` | `read_and_resample` and core's resampler |
 //! | `simd` | The `simd` feature of `audio_samples` |
 //! | `colored` | Coloured `Display` output for [`BaseAudioInfo`] |

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use audio_samples::{AudioSamples, AudioTypeConversion, I24, nzu, sample_rate};
 use audio_samples_io::{
-    AudioReader, AudioWriter, Bitrate, Codec, Encoding, Error, Format, FormatDetails, ReadOptions, WriteOptions,
+    AudioReader, AudioWriter, Codec, Encoding, Error, Format, FormatDetails, ReadOptions, WriteOptions,
 };
 
 fn signal(frames: usize, channels: usize, rate: u32) -> AudioSamples<'static, f32> {
@@ -180,6 +180,16 @@ fn encodings_store_the_type_asked_for() {
 }
 
 #[test]
+fn a_codec_the_format_does_not_write_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = signal(100, 1, 8000);
+    let err = audio_samples_io::write_with(path(&dir, "a.wav"), &audio, &WriteOptions::new().codec(Codec::Flac)).unwrap_err();
+    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    audio_samples_io::write_with(path(&dir, "b.wav"), &audio, &WriteOptions::new().codec(Codec::Float)).unwrap();
+    audio_samples_io::write_with(path(&dir, "c.flac"), &audio, &WriteOptions::new().codec(Codec::Flac)).unwrap();
+}
+
+#[test]
 fn flac_level_and_md5_options_apply() {
     let dir = tempfile::tempdir().unwrap();
     let audio = signal(50_000, 2, 44_100).to_format::<i16>();
@@ -284,14 +294,14 @@ fn opus_bitrate_and_codec_options() {
     let audio = signal(48_000, 2, 48_000);
     let low = path(&dir, "low.opus");
     let high = path(&dir, "high.ogg");
-    audio_samples_io::write_with(&low, &audio, &WriteOptions::new().bitrate(Bitrate::Constant(24_000))).unwrap();
-    audio_samples_io::write_with(&high, &audio, &WriteOptions::new().bitrate(Bitrate::Quality(1.0))).unwrap();
+    audio_samples_io::write_with(&low, &audio, &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Constant(24_000))).unwrap();
+    audio_samples_io::write_with(&high, &audio, &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(1.0))).unwrap();
     let size = |p: &Path| std::fs::metadata(p).unwrap().len();
     assert!(size(&low) * 4 < size(&high), "{} vs {}", size(&low), size(&high));
     let info = audio_samples_io::info(&high).unwrap();
     assert_eq!((info.format, info.codec), (Format::Ogg, Codec::Opus));
 
-    let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().bitrate(Bitrate::Quality(1.5))).unwrap_err();
+    let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(1.5))).unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err}");
     let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().codec(Codec::Vorbis)).unwrap_err();
     assert!(matches!(err, Error::Unsupported(_)), "{err}");

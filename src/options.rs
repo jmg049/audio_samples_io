@@ -87,6 +87,7 @@ impl ReadOptions {
         }
     }
 
+    #[cfg_attr(not(feature = "opus"), allow(dead_code))]
     pub(crate) const fn opus_decode_rate(&self) -> Option<u32> {
         self.opus_rate
     }
@@ -286,14 +287,28 @@ impl WriteOptions {
         self.format
     }
 
+    #[cfg_attr(not(feature = "opus"), allow(dead_code))]
     pub(crate) const fn get_codec(&self) -> Option<Codec> {
         self.codec
+    }
+
+    /// An error when the options name a codec `format` does not write here; `writes` lists
+    /// those it does.
+    pub(crate) fn check_codec(&self, format: Format, writes: &[Codec]) -> crate::error::Result<()> {
+        match self.codec {
+            Some(codec) if !writes.contains(&codec) => Err(crate::Error::unsupported(
+                Some(format),
+                format!("{format} files are not written with {codec} here"),
+            )),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) const fn get_encoding(&self) -> Option<Encoding> {
         self.encoding
     }
 
+    #[cfg_attr(not(feature = "opus"), allow(dead_code))]
     pub(crate) const fn get_bitrate(&self) -> Option<Bitrate> {
         self.bitrate
     }
