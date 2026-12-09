@@ -97,6 +97,7 @@ pub(crate) fn check_frame_size(
 
 /// Decodes one big-endian AIFF sample (as found in `SSND`) to `T`. Shared by
 /// [`AiffFile`] and [`crate::aiff::streaming::StreamedAiffFile`].
+#[inline(always)]
 pub(crate) fn decode_sample_be<T>(sample: &[u8], encoding: SoundEncoding, sample_type: ValidatedSampleType) -> T
 where
     T: StandardSample + 'static,
