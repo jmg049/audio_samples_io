@@ -121,7 +121,6 @@ impl From<audio_samples::AudioSampleError> for Error {
     }
 }
 
-#[cfg(feature = "wav")]
 impl From<crate::wav::error::WavError> for Error {
     fn from(e: crate::wav::error::WavError) -> Self {
         use crate::wav::error::WavError;
@@ -143,7 +142,6 @@ impl From<crate::wav::error::WavError> for Error {
     }
 }
 
-#[cfg(feature = "flac")]
 impl From<crate::flac::FlacError> for Error {
     fn from(e: crate::flac::FlacError) -> Self {
         use crate::flac::FlacError;
@@ -167,7 +165,6 @@ impl From<crate::flac::FlacError> for Error {
 
 /// Copies the `N` bytes that start at `at`. When the data ends first, returns a malformed-data
 /// error that names `what`.
-#[cfg(any(feature = "wav", feature = "aiff", feature = "flac"))]
 pub(crate) fn bytes_at<const N: usize>(bytes: &[u8], at: usize, what: &str) -> Result<[u8; N]> {
     at.checked_add(N)
         .and_then(|end| bytes.get(at..end))
@@ -278,10 +275,6 @@ impl Error {
     }
 
     /// The error with `format` filled in where it names none.
-    #[cfg_attr(
-        not(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
-        allow(dead_code)
-    )]
     pub(crate) fn in_format(mut self, format: Format) -> Self {
         match &mut self {
             Error::Malformed(m) if m.format.is_none() => m.format = Some(format),
@@ -314,14 +307,12 @@ mod tests {
         assert_eq!(e.to_string(), "the 'opus' feature must be enabled for Ogg files");
     }
 
-    #[cfg(any(feature = "wav", feature = "aiff", feature = "flac"))]
     #[test]
     fn bytes_at_copies_bytes_in_range() {
         let data = [1u8, 2, 3, 4, 5];
         assert_eq!(bytes_at::<2>(&data, 3, "field").unwrap(), [4, 5]);
     }
 
-    #[cfg(any(feature = "wav", feature = "aiff", feature = "flac"))]
     #[test]
     fn bytes_at_reports_data_that_ends_early() {
         let data = [1u8, 2, 3];

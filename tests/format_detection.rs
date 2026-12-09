@@ -1,7 +1,6 @@
 //! Content-based format detection: the read paths must dispatch on the bytes
 //! actually in the file, not on what the extension claims.
 
-#![cfg(all(feature = "wav", feature = "flac"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -13,7 +12,7 @@
 use std::time::Duration;
 
 use audio_samples::{sample_rate, sine_wave};
-use audio_samples_io::{info, read, types::FileType, write};
+use audio_samples_io::{Format, info, read, write};
 
 fn tmp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(name)
@@ -30,8 +29,8 @@ fn read_dispatches_on_contents_not_extension() {
     write(&wav_path, &audio).expect("write wav");
     std::fs::rename(&wav_path, &lying_path).expect("rename");
 
-    let detected = FileType::detect(&lying_path);
-    assert_eq!(detected, FileType::WAV, "magic bytes win over the extension");
+    let detected = info(&lying_path).expect("info").format;
+    assert_eq!(detected, Format::Wav, "magic bytes win over the extension");
 
     let back = read::<_, i16>(&lying_path).expect("read WAV bytes despite .flac extension");
     assert_eq!(back.samples_per_channel(), audio.samples_per_channel());
@@ -52,7 +51,7 @@ fn read_works_without_any_extension() {
     write(&flac_path, &audio).expect("write flac");
     std::fs::rename(&flac_path, &bare_path).expect("rename");
 
-    assert_eq!(FileType::detect(&bare_path), FileType::FLAC);
+    assert_eq!(info(&bare_path).expect("info").format, audio_samples_io::Format::Flac);
     let back = read::<_, i16>(&bare_path).expect("read FLAC without extension");
     assert_eq!(back.samples_per_channel(), audio.samples_per_channel());
 

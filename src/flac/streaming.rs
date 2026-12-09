@@ -727,7 +727,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
             block_align,
             total_all_channels,
             duration,
-            crate::types::FileType::FLAC,
+            crate::Format::Flac,
             self.validated_sample_type.into(),
         ))
     }
@@ -842,7 +842,7 @@ mod tests {
     fn test_streamed_flac_base_info() {
         let s = open_test_flac();
         let info = s.base_info().expect("base_info");
-        assert_eq!(info.file_type, crate::types::FileType::FLAC);
+        assert_eq!(info.file_type, crate::Format::Flac);
         assert!(info.sample_rate.get() > 0);
         assert!(info.channels > 0);
         assert!(info.total_samples > 0);
@@ -922,7 +922,7 @@ mod tests {
         }
 
         // Bulk read via FlacFile
-        let flac = FlacFile::open_with_options(&path, crate::types::OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&path).unwrap();
         let bulk = flac.read::<i16>().unwrap();
 
         // Streaming read via StreamedFlacFile (sine_wave is mono)

@@ -9,13 +9,12 @@
 ///   1. hound → this crate: hound, a dev-dependency, writes known-value fixtures, which are
 ///      read here and checked for exact values.
 ///   2. this crate → this crate: a fixture is written, read back and checked for exact values.
-#[cfg(feature = "wav")]
 mod wav_read {
     use std::path::Path;
 
     use audio_samples_io::ValidatedSampleType;
     use audio_samples_io::traits::{AudioFile, AudioFileRead};
-    use audio_samples_io::{OpenOptions, WavFile};
+    use audio_samples_io::{WavFile};
     use hound::{SampleFormat, WavSpec, WavWriter};
 
     fn temp_path(name: &str) -> std::path::PathBuf {
@@ -23,7 +22,7 @@ mod wav_read {
     }
 
     fn open(path: &Path) -> WavFile<'static> {
-        <WavFile as AudioFile>::open_with_options(path, OpenOptions::default()).expect("failed to open the test file")
+        <WavFile as AudioFile>::open(path).expect("failed to open the test file")
     }
 
     fn interleaved_i16(wav: &WavFile<'_>) -> Vec<i16> {
@@ -499,7 +498,6 @@ mod wav_read {
     }
 }
 
-#[cfg(feature = "wav")]
 mod sample_iter {
     use std::{fs::File, io::BufReader};
 

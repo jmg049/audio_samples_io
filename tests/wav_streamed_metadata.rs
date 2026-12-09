@@ -1,5 +1,4 @@
 //! LIST/INFO tags and cue points written by the streamed WAV writers.
-#![cfg(feature = "wav")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,11 +11,11 @@ use std::io::Cursor;
 
 use audio_samples::{AudioSamples, sample_rate};
 use audio_samples_io::{
-    OpenOptions,
+    Format, WriteOptions,
     traits::{AudioFile, AudioFileRead, AudioWriter},
     types::ValidatedSampleType,
     wav::{CuePoint, StreamedWavWriter, WavFile, WavMetadata, WavSink, chunks::ChunkID, list_info::InfoMetadata},
-    write_with_metadata_to,
+    write_to,
 };
 
 fn metadata() -> WavMetadata {
@@ -79,7 +78,8 @@ fn sink_bytes(meta: Option<&WavMetadata>) -> Vec<u8> {
 
 fn whole_file_bytes(meta: &WavMetadata) -> Vec<u8> {
     let mut buf = Vec::new();
-    write_with_metadata_to(&mut buf, &audio(), meta).expect("write whole file");
+    let opts = WriteOptions::new().format(Format::Wav).wav_metadata(meta.clone());
+    write_to(&mut buf, &audio(), &opts).expect("write whole file");
     buf
 }
 
@@ -91,7 +91,7 @@ fn check_reads_back(bytes: &[u8], meta: &WavMetadata) {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("tagged.wav");
     std::fs::write(&path, bytes).expect("write file");
-    let wav = <WavFile as AudioFile>::open_with_options(&path, OpenOptions::default()).expect("open");
+    let wav = <WavFile as AudioFile>::open(&path).expect("open");
 
     let info = wav
         .list()

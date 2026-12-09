@@ -6,7 +6,6 @@ use audio_samples::{
 };
 use audio_samples_io::{
     traits::{AudioFile, AudioFileRead},
-    types::OpenOptions,
     wav::wav_file::WavFile,
 };
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
@@ -162,7 +161,7 @@ fn bench_audio_samples_io_read<T>(
     let bench_id = BenchmarkId::new(format!("audio-{}", T::LABEL), case_label.to_string());
     let path = scenario.path.clone();
     // Read once first, so a failing case is skipped instead of timed.
-    if let Err(e) = WavFile::open_with_options(&path, OpenOptions::default()).and_then(|f| f.read::<T>().map(drop)) {
+    if let Err(e) = <WavFile as AudioFile>::open(&path).and_then(|f| f.read::<T>().map(drop)) {
         eprintln!("cannot read {}: {e}; skipping {case_label}", path.display());
         return;
     }
@@ -170,7 +169,7 @@ fn bench_audio_samples_io_read<T>(
     group.throughput(Throughput::Bytes(scenario.bytes));
     group.bench_function(bench_id, move |b| {
         b.iter_batched(
-            || WavFile::open_with_options(&path, OpenOptions::default()),
+            || <WavFile as AudioFile>::open(&path),
             |wav_file| {
                 if let Ok(file) = wav_file {
                     let _ = black_box(file.read::<T>());
@@ -219,17 +218,13 @@ fn bench_audio_samples_io_write<T>(
     let capacity = buffer_capacity(payload_bytes);
 
     group.throughput(Throughput::Bytes(payload_bytes));
+    let opts = audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav);
     group.bench_function(bench_id, move |b| {
         let samples = Arc::clone(&audio);
+        let opts = &opts;
         b.iter_batched(
             || Cursor::new(Vec::with_capacity(capacity)),
-            move |writer| {
-                black_box(audio_samples_io::write_with(
-                    writer,
-                    samples.as_ref(),
-                    audio_samples_io::types::FileType::WAV,
-                ))
-            },
+            move |writer| black_box(audio_samples_io::write_to(writer, samples.as_ref(), opts)),
             BatchSize::SmallInput,
         );
     });

@@ -4,19 +4,18 @@ use std::any::TypeId;
 use std::fs::File;
 use std::io::{BufReader, Write};
 
-use audio_samples::{
-    AudioSamples, ConvertFrom, ConvertTo, I24,
-    traits::StandardSample,
-};
+use audio_samples::{AudioSamples, I24, traits::StandardSample};
 
+use crate::WriteSeek;
 use crate::error::{Error, Result};
-use crate::registry::{Backend, Source};
+use crate::options::{ReadOptions, WriteOptions, encoding_for, with_encoding};
+use crate::registry::{Backend, Source, read_stream_range};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
-use crate::traits::{AudioFile, AudioFileRead};
-use crate::types::{OpenOptions, ValidatedSampleType, WriteOptions};
+use crate::traits::AudioFileRead;
+#[cfg(feature = "numpy")]
+use crate::types::ValidatedSampleType;
 use crate::wav::wav_file::{WavMetadata, wav_header_from};
 use crate::wav::{StreamedWavFile, StreamedWavWriter, WavFile};
-use crate::WriteSeek;
 
 /// The WAV backend.
 pub(crate) struct WavBackend;
@@ -25,6 +24,14 @@ pub(crate) struct WavBackend;
 fn header(src: &Source<'_>) -> Result<crate::AudioInfo> {
     let len = src.len()?;
     wav_header_from(src.head(), &src.file, len).map(|h| h.info)
+}
+
+/// The metadata `opts` asks for, or none.
+fn metadata(opts: &WriteOptions) -> std::borrow::Cow<'_, WavMetadata> {
+    match opts.get_wav_metadata() {
+        Some(m) => std::borrow::Cow::Borrowed(m),
+        None => std::borrow::Cow::Owned(WavMetadata::default()),
+    }
 }
 
 /// A streamed reader over the file behind `src`, buffered by its [`StreamPlan`](crate::StreamPlan).
@@ -66,73 +73,76 @@ where
 }
 
 impl Backend for WavBackend {
-    fn info(src: Source<'_>) -> Result<crate::AudioInfo> {
+    fn info(src: Source<'_>, _opts: &ReadOptions) -> Result<crate::AudioInfo> {
         // Header only: the file is neither mapped nor read further.
         header(&src)
     }
 
-    fn native_type(src: Source<'_>) -> Result<ValidatedSampleType> {
-        Ok(header(&src)?.sample_type)
-    }
-
-    fn read<T>(src: Source<'_>) -> Result<AudioSamples<'static, T>>
+    fn read<T>(src: Source<'_>, opts: &ReadOptions) -> Result<AudioSamples<'static, T>>
     where
         T: StandardSample + 'static,
     {
         #[cfg(all(any(unix, windows), target_endian = "little"))]
-        if let Some(samples) = crate::wav::wav_file::read_direct::<T>(&src.file, src.head(), src.len()?) {
-            return Ok(samples);
+        if let Some(read) = crate::wav::wav_file::read_direct::<T>(&src.file, src.head(), src.len()?, opts.range()) {
+            return read;
         }
-        let wav_file = WavFile::from_file(src.file, src.path.to_path_buf(), OpenOptions::default())?;
+        if let Some((start, end)) = opts.range() {
+            return read_stream_range(&mut open_buffered(src)?, start, end);
+        }
+        let wav_file = WavFile::from_file(src.file, src.path.to_path_buf())?;
         let samples = wav_file.read::<T>()?;
         Ok(samples.into_owned())
     }
 
-    fn open_file(src: Source<'_>) -> Result<Box<dyn AudioFile>> {
-        Ok(Box::new(WavFile::from_file(
-            src.file,
-            src.path.to_path_buf(),
-            OpenOptions::default(),
-        )?))
-    }
-
-    fn open_stream(src: Source<'_>) -> Result<StreamedAudioReader<BufReader<File>>> {
+    fn open_stream(src: Source<'_>, _opts: &ReadOptions) -> Result<StreamedAudioReader<BufReader<File>>> {
         Ok(StreamedAudioReader::Wav(open_buffered(src)?))
     }
 
-    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
+    fn open_reader<R>(reader: R, _opts: &ReadOptions) -> Result<StreamedAudioReader<R>>
+    where
+        R: crate::ReadSeek,
+    {
+        Ok(StreamedAudioReader::Wav(StreamedWavFile::new(reader)?))
+    }
+
+    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: &WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
     {
-        crate::wav::wav_file::write_wav_file(file, audio, opts, &WavMetadata::default())
+        let metadata = metadata(opts);
+        with_encoding!(encoding_for::<T>(opts)?, U => {
+            crate::wav::wav_file::write_wav_file_as::<T, U>(file, audio, opts, &metadata)
+        })
     }
 
-    fn write_file_as<T, U>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
-    where
-        T: StandardSample + ConvertTo<U> + ConvertFrom<U> + Sync + 'static,
-        U: StandardSample + 'static,
-    {
-        crate::wav::wav_file::write_wav_file_as::<T, U>(file, audio, opts, &WavMetadata::default())
-    }
-
-    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
+    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, opts: &WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
         W: Write,
     {
-        crate::wav::wav_file::write_wav(writer, audio, opts)
+        let metadata = metadata(opts);
+        with_encoding!(encoding_for::<T>(opts)?, U => {
+            crate::wav::wav_file::write_wav_as::<T, U, W>(writer, audio, opts, &metadata)
+        })
     }
 
-    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedAudioWriter<W>>
+    fn create_stream<T, W>(
+        writer: W,
+        channels: u16,
+        sample_rate: u32,
+        opts: &WriteOptions,
+    ) -> Result<StreamedAudioWriter<W>>
     where
         T: StandardSample + 'static,
         W: WriteSeek,
     {
-        Ok(StreamedAudioWriter::Wav(writer_for_type::<T, W>(
-            writer,
-            channels,
-            sample_rate,
-        )?))
+        let mut stream = with_encoding!(encoding_for::<T>(opts)?, U => {
+            writer_for_type::<U, W>(writer, channels, sample_rate)?
+        });
+        if let Some(metadata) = opts.get_wav_metadata() {
+            stream.set_metadata(metadata)?;
+        }
+        Ok(StreamedAudioWriter::Wav(stream))
     }
 
     #[cfg(feature = "numpy")]
@@ -149,7 +159,7 @@ impl Backend for WavBackend {
         }
 
         // General path: type conversion, I24, big-endian, companded and ADPCM data.
-        let wav_file = WavFile::from_file(src.file, src.path.to_path_buf(), OpenOptions::default())?;
+        let wav_file = WavFile::from_file(src.file, src.path.to_path_buf())?;
         let info = wav_file.base_info()?;
         let fmt_chunk = wav_file.fmt_chunk();
         if fmt_chunk.format_code().is_adpcm() || fmt_chunk.companding().is_some() {

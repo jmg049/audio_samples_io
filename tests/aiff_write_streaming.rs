@@ -1,6 +1,5 @@
 //! `StreamedAiffWriter`: block-by-block AIFF writes.
 
-#![cfg(feature = "aiff")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -13,7 +12,7 @@ use std::io::Cursor;
 
 use audio_samples::{AudioSamples, AudioTypeConversion, I24, StandardSample, nzu, sample_rate};
 use audio_samples_io::aiff::{StreamedAiffWriter, write_aiff};
-use audio_samples_io::{AudioWriter, FileType, create_streamed_aiff_writer, read};
+use audio_samples_io::{AudioWriter, Format, ValidatedSampleType, read};
 
 fn ramp(channels: usize, frames: usize) -> AudioSamples<'static, f64> {
     let data: Vec<f64> = (0..channels * frames)
@@ -38,8 +37,9 @@ where
     write_aiff(&mut whole, &audio).expect("whole write");
 
     let mut streamed = Vec::new();
-    let mut writer =
-        create_streamed_aiff_writer::<_, T>(Cursor::new(&mut streamed), channels as u16, 48000).expect("create writer");
+    let sample_type = ValidatedSampleType::try_from(T::SAMPLE_TYPE).expect("sample type");
+    let mut writer = StreamedAiffWriter::new(Cursor::new(&mut streamed), channels as u16, 48000, sample_type)
+        .expect("create writer");
     let mut start = 0;
     while start < frames {
         let len = block.min(frames - start);
@@ -70,19 +70,20 @@ fn every_sample_type_writes_the_same_bytes_as_a_whole_file_write() {
 }
 
 #[test]
-fn create_streamed_writes_aiff_from_the_extension() {
+fn create_stream_writes_aiff_from_the_extension() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("out.aiff");
     let audio = ramp(2, 5000).to_format::<i16>();
 
-    let mut writer = audio_samples_io::create_streamed::<_, i16>(&path, 2, 48000).expect("create");
+    let mut writer =
+        audio_samples_io::create_stream::<_, i16>(&path, audio_samples::channels!(2), sample_rate!(48000)).expect("create");
     assert!(matches!(writer, audio_samples_io::StreamedAudioWriter::Aiff(_)));
     writer.write(&audio).expect("write");
     writer.finish().expect("finish");
 
     let back = read::<_, i16>(&path).expect("read back");
     assert_eq!(back.to_interleaved_vec(), audio.to_interleaved_vec());
-    assert_eq!(FileType::from_path(&path), FileType::AIFF);
+    assert_eq!(Format::from_path(&path), Some(Format::Aiff));
 }
 
 #[test]

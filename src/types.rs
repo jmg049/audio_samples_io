@@ -1,20 +1,17 @@
 #![deny(clippy::indexing_slicing)]
 
-//! The types shared by every format: [`FileType`] (format detection),
-//! [`BaseAudioInfo`] (what [`info`](crate::info) reports), [`ValidatedSampleType`]
-//! (the sample types a file can hold), [`OpenOptions`] and [`WriteOptions`].
+//! Types shared by every format: [`ValidatedSampleType`] (the sample types a file can hold) and
+//! [`BaseAudioInfo`] (what the NumPy path reports). [`WriteOptions`] is also at the crate root.
 
 use core::fmt::{Debug, Display, Formatter, Result as FmtResult};
-use core::str::FromStr;
+
 use std::borrow::{Borrow, Cow};
 use std::fs::File;
 use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Deref;
-use std::path::Path;
 use std::time::Duration;
 
-#[cfg(any(feature = "wav", feature = "flac"))]
 use audio_samples::I24;
 use audio_samples::SampleType;
 use memmap2::Mmap;
@@ -79,236 +76,6 @@ impl From<ValidatedSampleType> for SampleType {
     }
 }
 
-/// Audio file container format types
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum FileType {
-    /// WAV container
-    #[default]
-    WAV,
-    /// MP3 container
-    MP3,
-    /// OGG container
-    OGG,
-    /// FLAC container
-    FLAC,
-    /// AIFF container
-    AIFF,
-    /// Opus audio in an Ogg container (`.opus`)
-    Opus,
-    /// Unknown or unsupported container
-    Unknown,
-}
-
-impl FileType {
-    /// Canonical lowercase file extension
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            FileType::WAV => "wav",
-            FileType::MP3 => "mp3",
-            FileType::OGG => "ogg",
-            FileType::FLAC => "flac",
-            FileType::AIFF => "aiff",
-            FileType::Opus => "opus",
-            FileType::Unknown => "unknown",
-        }
-    }
-
-    /// Human-readable descriptive name
-    pub const fn description(self) -> &'static str {
-        match self {
-            FileType::WAV => "Waveform Audio File Format",
-            FileType::MP3 => "MPEG-1 Audio Layer III",
-            FileType::OGG => "Ogg Vorbis Container",
-            FileType::FLAC => "Free Lossless Audio Codec",
-            FileType::AIFF => "Audio Interchange File Format",
-            FileType::Opus => "Ogg Opus",
-            FileType::Unknown => "Unknown or unsupported audio container",
-        }
-    }
-
-    /// True if this container is compressed
-    pub const fn is_compressed(self) -> bool {
-        matches!(self, FileType::MP3 | FileType::OGG | FileType::FLAC | FileType::Opus)
-    }
-
-    /// True if this container is lossless
-    pub const fn is_lossless(self) -> bool {
-        matches!(self, FileType::WAV | FileType::FLAC | FileType::AIFF)
-    }
-
-    /// Detect file type from path extension without allocating
-    pub fn from_path<P: AsRef<Path>>(path: P) -> Self {
-        let Some(ext) = path.as_ref().extension().and_then(|e| e.to_str()) else {
-            return FileType::Unknown;
-        };
-
-        ext.parse().unwrap_or(FileType::Unknown)
-    }
-
-    /// Number of leading bytes [`FileType::from_magic_bytes`] needs to classify
-    /// any supported container.
-    pub const MAGIC_LEN: usize = 36;
-
-    /// Detect file type from the leading bytes of the file contents.
-    ///
-    /// Recognises the magic numbers of every supported container:
-    ///
-    /// | Signature | Detected type |
-    /// |---|---|
-    /// | `RIFF....WAVE`, `RF64....WAVE`, `BW64....WAVE` | [`FileType::WAV`] |
-    /// | `fLaC` | [`FileType::FLAC`] |
-    /// | `FORM....AIFF`, `FORM....AIFC` | [`FileType::AIFF`] |
-    /// | `OggS` with an `OpusHead` packet on its first page | [`FileType::Opus`] |
-    /// | `OggS` otherwise | [`FileType::OGG`] |
-    /// | `ID3` tag or an MPEG frame sync (`0xFF 0xEx/0xFx`) | [`FileType::MP3`] |
-    ///
-    /// Returns [`FileType::Unknown`] when `header` is too short or matches no
-    /// known signature. Pass at least [`FileType::MAGIC_LEN`] bytes when available.
-    pub const fn from_magic_bytes(header: &[u8]) -> Self {
-        match header {
-            // 32-bit RIFF and the RF64/BW64 64-bit variants share the WAVE form type.
-            [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..]
-            | [b'R', b'F', b'6', b'4', _, _, _, _, b'W', b'A', b'V', b'E', ..]
-            | [b'B', b'W', b'6', b'4', _, _, _, _, b'W', b'A', b'V', b'E', ..] => FileType::WAV,
-            [b'f', b'L', b'a', b'C', ..] => FileType::FLAC,
-            [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', b'F', ..]
-            | [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', b'C', ..] => FileType::AIFF,
-            // An Ogg Opus file's first page holds one segment: the `OpusHead` packet, which
-            // starts after the 27-byte page header and the 1-byte segment table.
-            [
-                b'O',
-                b'g',
-                b'g',
-                b'S',
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                1,
-                _,
-                b'O',
-                b'p',
-                b'u',
-                b's',
-                b'H',
-                b'e',
-                b'a',
-                b'd',
-                ..,
-            ] => FileType::Opus,
-            [b'O', b'g', b'g', b'S', ..] => FileType::OGG,
-            [b'I', b'D', b'3', ..] => FileType::MP3,
-            // Bare MPEG audio frame sync: 11 set bits across the first two bytes.
-            [0xFF, b1, ..] if *b1 & 0xE0 == 0xE0 => FileType::MP3,
-            _ => FileType::Unknown,
-        }
-    }
-
-    /// Detect file type from contents first, falling back to the extension.
-    ///
-    /// Reads up to [`FileType::MAGIC_LEN`] bytes from `path` and matches them with
-    /// [`FileType::from_magic_bytes`]. When the file cannot be opened (e.g. it does
-    /// not exist yet) or its leading bytes match no known signature, the result of
-    /// [`FileType::from_path`] is returned instead, so extension-only behaviour is
-    /// preserved for paths that cannot be sniffed.
-    pub fn detect<P: AsRef<Path>>(path: P) -> Self {
-        use std::io::Read;
-
-        let path = path.as_ref();
-        let sniffed = std::fs::File::open(path)
-            .and_then(|f| {
-                // `take` stops at the magic length without another read; short reads from
-                // special files are retried by `read_to_end`.
-                let mut header = Vec::with_capacity(Self::MAGIC_LEN);
-                f.take(Self::MAGIC_LEN as u64).read_to_end(&mut header)?;
-                Ok(Self::from_magic_bytes(&header))
-            })
-            .unwrap_or(FileType::Unknown);
-
-        match sniffed {
-            FileType::Unknown => Self::from_path(path),
-            known => known,
-        }
-    }
-}
-
-impl FileType {
-    /// The [`Format`](crate::Format) of this file type; `None` for [`FileType::Unknown`]. Ogg
-    /// Opus and other Ogg both give [`Format::Ogg`](crate::Format::Ogg).
-    pub const fn to_format(self) -> Option<crate::Format> {
-        match self {
-            FileType::WAV => Some(crate::Format::Wav),
-            FileType::MP3 => Some(crate::Format::Mp3),
-            FileType::OGG | FileType::Opus => Some(crate::Format::Ogg),
-            FileType::FLAC => Some(crate::Format::Flac),
-            FileType::AIFF => Some(crate::Format::Aiff),
-            FileType::Unknown => None,
-        }
-    }
-}
-
-impl From<crate::Format> for FileType {
-    /// The file type of a format: [`FileType::Opus`] for Ogg, the only Ogg codec this crate
-    /// reads, and [`FileType::Unknown`] for formats `FileType` has no value for.
-    fn from(format: crate::Format) -> Self {
-        match format {
-            crate::Format::Wav => FileType::WAV,
-            crate::Format::Mp3 => FileType::MP3,
-            crate::Format::Ogg => FileType::Opus,
-            crate::Format::Flac => FileType::FLAC,
-            crate::Format::Aiff => FileType::AIFF,
-            _ => FileType::Unknown,
-        }
-    }
-}
-
-impl Display for FileType {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        if f.alternate() {
-            // "{:#}" → human-readable container name
-            write!(f, "{}", self.description())
-        } else {
-            // "{}" → canonical extension
-            write!(f, "{}", self.as_str())
-        }
-    }
-}
-
-impl FromStr for FileType {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "wav" | "WAV" => Ok(FileType::WAV),
-            "mp3" | "MP3" => Ok(FileType::MP3),
-            "ogg" | "OGG" => Ok(FileType::OGG),
-            "flac" | "FLAC" => Ok(FileType::FLAC),
-            "aiff" | "aif" | "AIFF" | "AIF" => Ok(FileType::AIFF),
-            "opus" | "OPUS" => Ok(FileType::Opus),
-            _ => Err(()),
-        }
-    }
-}
-
 /// Audio file information structure
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct BaseAudioInfo {
@@ -330,8 +97,8 @@ pub struct BaseAudioInfo {
     pub total_samples: usize,
     /// Duration in seconds
     pub duration: Duration,
-    /// Audio file format
-    pub file_type: FileType,
+    /// The container format
+    pub file_type: crate::Format,
     /// Sample type
     pub sample_type: SampleType,
 }
@@ -347,7 +114,7 @@ impl BaseAudioInfo {
         block_align: u16,
         total_samples: usize,
         duration: Duration,
-        file_type: FileType,
+        file_type: crate::Format,
         sample_type: SampleType,
     ) -> Self {
         BaseAudioInfo {
@@ -477,7 +244,6 @@ impl<'a> AudioDataSource<'a> {
 
     /// Tell the OS that `range` will not be needed soon, so that a mapped file's pages leave the
     /// resident set. They come back from the file if read again.
-    #[cfg_attr(not(feature = "flac"), allow(dead_code))]
     pub(crate) fn release(&self, range: std::ops::Range<usize>) {
         #[cfg(target_os = "linux")]
         if let AudioDataSource::MemoryMapped(mmap) = self {
@@ -629,22 +395,7 @@ impl<'a> Debug for AudioDataSource<'a> {
     }
 }
 
-/// Options for opening a file with [`AudioFile::open_with_options`](crate::traits::AudioFile::open_with_options).
-#[derive(Debug, Clone, Copy)]
-pub struct OpenOptions {
-    /// Map files of up to 512 MiB into memory instead of reading them. The default is
-    /// `true`; larger files are always read.
-    pub use_memory_map: bool,
-}
-
-impl Default for OpenOptions {
-    fn default() -> Self {
-        OpenOptions { use_memory_map: true }
-    }
-}
-
 /// The samples of `audio` as a `(channels, frames)` view, for mono and multi-channel alike.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn channel_frame_view<'b, T>(audio: &'b audio_samples::AudioSamples<'_, T>) -> ndarray::ArrayView2<'b, T>
 where
     T: audio_samples::traits::StandardSample,
@@ -660,7 +411,6 @@ where
 /// # Safety
 ///
 /// `out` must be valid for `samples.len() * 3` bytes.
-#[cfg(any(feature = "wav", feature = "flac"))]
 pub(crate) unsafe fn pack_i24(samples: &[I24], out: *mut u8) {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("ssse3") && std::mem::size_of::<I24>() == 4 && cfg!(target_endian = "little") {
@@ -674,7 +424,6 @@ pub(crate) unsafe fn pack_i24(samples: &[I24], out: *mut u8) {
     }
 }
 
-#[cfg(any(feature = "wav", feature = "flac"))]
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3,sse2")]
 unsafe fn pack_i24_ssse3(samples: &[I24], out: *mut u8) {
@@ -715,103 +464,11 @@ unsafe fn pack_i24_ssse3(samples: &[I24], out: *mut u8) {
 /// layout, and otherwise in tiles of a few KiB. A larger buffer would only copy them first.
 pub const DEFAULT_WRITE_BUF_CAPACITY: usize = 256;
 
-/// Options controlling how audio data is written.
-///
-/// # Example
-///
-/// ```
-/// use audio_samples_io::types::WriteOptions;
-///
-/// // Default: the buffer holds the header; samples go straight to the file.
-/// let default_opts = WriteOptions::default();
-///
-/// // Batch writes for a destination where each write is expensive.
-/// let batched_opts = WriteOptions { write_buf_capacity: 1024 * 1024 };
-/// ```
-#[derive(Debug, Clone, Copy)]
-pub struct WriteOptions {
-    /// Size of the internal write buffer in bytes.
-    ///
-    /// The default ([`DEFAULT_WRITE_BUF_CAPACITY`]) holds only the file's header. A larger
-    /// buffer reduces the number of `write()` calls for layouts written in tiles, at the cost of
-    /// an allocation of this size and a copy of every sample that passes through it.
-    pub write_buf_capacity: usize,
-}
-
-impl Default for WriteOptions {
-    fn default() -> Self {
-        WriteOptions {
-            write_buf_capacity: DEFAULT_WRITE_BUF_CAPACITY,
-        }
-    }
-}
+pub use crate::options::WriteOptions;
 
 #[allow(dead_code)]
 const fn _assert_send_sync()
 where
     AudioDataSource<'static>: Send + Sync,
 {
-}
-
-#[cfg(test)]
-mod tests {
-    use super::FileType;
-
-    #[test]
-    fn magic_bytes_classify_known_signatures() {
-        assert_eq!(FileType::from_magic_bytes(b"RIFF\x24\x08\x00\x00WAVE"), FileType::WAV);
-        assert_eq!(FileType::from_magic_bytes(b"RF64\xFF\xFF\xFF\xFFWAVE"), FileType::WAV);
-        assert_eq!(FileType::from_magic_bytes(b"BW64\xFF\xFF\xFF\xFFWAVE"), FileType::WAV);
-        assert_eq!(FileType::from_magic_bytes(b"fLaC\x00\x00\x00\x22"), FileType::FLAC);
-        assert_eq!(FileType::from_magic_bytes(b"FORM\x00\x00\x10\x00AIFF"), FileType::AIFF);
-        assert_eq!(FileType::from_magic_bytes(b"FORM\x00\x00\x10\x00AIFC"), FileType::AIFF);
-        assert_eq!(
-            FileType::from_magic_bytes(b"OggS\x00\x02\x00\x00\x00\x00\x00\x00"),
-            FileType::OGG
-        );
-        assert_eq!(
-            FileType::from_magic_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00"),
-            FileType::MP3
-        );
-        assert_eq!(FileType::from_magic_bytes(&[0xFF, 0xFB, 0x90, 0x00]), FileType::MP3);
-        assert_eq!(FileType::from_magic_bytes(&[0xFF, 0xE3, 0x18, 0xC4]), FileType::MP3);
-    }
-
-    #[test]
-    fn magic_bytes_tell_opus_from_other_ogg() {
-        let mut page = b"OggS\x00\x02".to_vec();
-        page.resize(26, 0);
-        page.push(1); // one segment
-        page.push(19); // its length
-        page.extend_from_slice(b"OpusHead");
-        assert_eq!(FileType::from_magic_bytes(&page), FileType::Opus);
-
-        let mut vorbis = page[..28].to_vec();
-        vorbis.extend_from_slice(b"\x01vorbis\x00");
-        assert_eq!(FileType::from_magic_bytes(&vorbis), FileType::OGG);
-        assert_eq!(FileType::from_path("a.opus"), FileType::Opus);
-    }
-
-    #[test]
-    fn magic_bytes_reject_non_signatures() {
-        assert_eq!(FileType::from_magic_bytes(b""), FileType::Unknown);
-        assert_eq!(FileType::from_magic_bytes(b"RIFF"), FileType::Unknown); // too short for form type
-        assert_eq!(
-            FileType::from_magic_bytes(b"RIFF\x00\x00\x00\x00AVI "),
-            FileType::Unknown
-        ); // RIFF but not WAVE
-        assert_eq!(
-            FileType::from_magic_bytes(b"FORM\x00\x00\x00\x008SVX"),
-            FileType::Unknown
-        ); // IFF but not AIFF
-        assert_eq!(FileType::from_magic_bytes(&[0xFF, 0x7F, 0x00, 0x00]), FileType::Unknown); // bad MPEG sync
-        assert_eq!(FileType::from_magic_bytes(b"random bytes"), FileType::Unknown);
-    }
-
-    #[test]
-    fn detect_falls_back_to_extension_for_missing_file() {
-        assert_eq!(FileType::detect("/nonexistent/path/audio.wav"), FileType::WAV);
-        assert_eq!(FileType::detect("/nonexistent/path/audio.flac"), FileType::FLAC);
-        assert_eq!(FileType::detect("/nonexistent/path/audio.xyz"), FileType::Unknown);
-    }
 }

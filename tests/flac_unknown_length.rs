@@ -1,7 +1,6 @@
 //! FLAC files whose STREAMINFO gives a total sample count of 0, which the format allows for a
 //! stream whose length was not known when the header was written.
 
-#![cfg(feature = "flac")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

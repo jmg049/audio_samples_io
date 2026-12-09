@@ -18,14 +18,11 @@ use std::{num::NonZeroUsize, path::Path};
 
 use audio_samples::{AudioSamples, traits::StandardSample};
 
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
-use crate::error::Error;
-use crate::error::Result;
-use crate::types::OpenOptions;
+use crate::error::{Error, Result};
 
 /// A source of audio frames: every streamed reader, of every format, implements it.
 ///
-/// Open one with `open_streamed_any` (any format) or a format's own
+/// Open one with `open_stream` (any format) or a format's own
 /// constructor. [`read_into`](AudioReader::read_into) decodes the next frames into a buffer you
 /// allocate once and reuse, converting them to its sample type. The trait is generic over the
 /// sample type and so is used through generics or the `StreamedAudioReader` enum, never as a
@@ -35,7 +32,7 @@ use crate::types::OpenOptions;
 /// use audio_samples::{AudioSamples, nzu};
 /// use audio_samples_io::AudioReader;
 ///
-/// let mut stream = audio_samples_io::open_streamed_any("speech.flac")?;
+/// let mut stream = audio_samples_io::open_stream("speech.flac")?;
 /// let info = stream.info().clone();
 /// let mut block = AudioSamples::<f32>::zeros_multi(info.channels, nzu!(4096), info.sample_rate);
 /// while stream.read_into(&mut block, nzu!(4096))? > 0 {
@@ -86,7 +83,7 @@ pub trait AudioReader {
 
 /// A destination for audio frames: every streamed writer, of every format, implements it.
 ///
-/// Create one with `create_streamed` (format from the extension) or a
+/// Create one with `create_stream` (format from the extension) or a
 /// format's own constructor, [`write`](AudioWriter::write) blocks of frames, then call
 /// [`finish`](AudioWriter::finish), which completes the file and gives back the destination. A
 /// writer dropped without `finish` leaves the file incomplete (FLAC excepted, which finishes on
@@ -96,7 +93,7 @@ pub trait AudioReader {
 /// use audio_samples::{AudioSamples, channels, nzu, sample_rate};
 /// use audio_samples_io::AudioWriter;
 ///
-/// let mut writer = audio_samples_io::create_streamed::<_, f32>("out.wav", 2, 48_000)?;
+/// let mut writer = audio_samples_io::create_stream::<_, f32>("out.wav", channels!(2), sample_rate!(48_000))?;
 /// let block = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(4800), sample_rate!(48_000));
 /// writer.write(&block)?;
 /// writer.finish()?;
@@ -137,14 +134,12 @@ pub trait AudioWriter {
 }
 
 pub trait AudioFile {
+    /// Opens the file at `fp`. Files of up to 512 MiB are mapped into memory, larger ones read.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors, and an error if the file is not of this format or its header is invalid.
     fn open<P: AsRef<Path>>(fp: P) -> Result<Self>
-    where
-        Self: Sized,
-    {
-        AudioFile::open_with_options(fp, OpenOptions::default())
-    }
-
-    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> Result<Self>
     where
         Self: Sized;
 
@@ -199,7 +194,6 @@ pub trait AudioFileRead<'a> {
 /// The buffer passed to [`AudioFileRead::read_into`] or
 /// [`AudioReader::read_into`] must have the file's channel count and sample
 /// rate; anything else is a parameter error and the buffer is left unchanged.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn check_read_buffer<T>(buffer: &AudioSamples<'_, T>, channels: usize, sample_rate: u32) -> Result<()>
 where
     T: StandardSample,
@@ -226,7 +220,6 @@ where
 /// The buffer keeps its layout: a mono buffer stays mono, and a multi-channel buffer stays
 /// multi-channel, including one with a single channel (from `zeros_multi` with one channel).
 /// The caller has checked the channel count with [`check_read_buffer`].
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn fill_planar<T>(buffer: &mut AudioSamples<'_, T>, planar: Vec<T>, channels: usize) -> Result<()>
 where
     T: StandardSample,
@@ -249,7 +242,6 @@ where
 /// Returns `None` when the samples cannot be written in place: interleaved storage, or
 /// mutably borrowed samples that would have to grow. The caller then builds new samples and
 /// passes them to [`fill_planar`]. The buffer's length may already have changed then.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) fn planar_slice_for<'b, T>(
     buffer: &'b mut AudioSamples<'_, T>,
     frames: std::num::NonZeroUsize,
@@ -265,7 +257,6 @@ where
 
 /// [`fill_planar`] for interleaved samples (frame by frame), which are deinterleaved first
 /// when there is more than one channel.
-#[cfg(feature = "wav")]
 pub(crate) fn fill_interleaved<T>(
     buffer: &mut AudioSamples<'_, T>,
     interleaved: non_empty_slice::NonEmptyVec<T>,
@@ -284,9 +275,8 @@ where
     fill_planar(buffer, planar.into_vec(), channels)
 }
 
-/// Implements [`AudioReader`] for a streamed reader type through its `AudioStreamReader` and
-/// `AudioStreamRead` implementations, with `$field` holding its [`AudioInfo`](crate::AudioInfo).
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
+/// Implements [`AudioReader`] for a streamed reader type through its inherent `current_frame`,
+/// `seek_to_frame` and `read_frames_into`, with `$field` holding its [`AudioInfo`](crate::AudioInfo).
 macro_rules! impl_audio_reader {
     ($ty:ident, $field:ident) => {
         impl<R> $crate::traits::AudioReader for $ty<R>
@@ -323,12 +313,10 @@ macro_rules! impl_audio_reader {
     };
 }
 
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) use impl_audio_reader;
 
-/// Implements [`AudioWriter`] for a streamed writer type through its `AudioStreamWriter` and
-/// `AudioStreamWrite` implementations; `$this => $finish` gives back the destination.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
+/// Implements [`AudioWriter`] for a streamed writer type through its inherent `write_frames`,
+/// `frame_count` and `flush_output`; `$this => $finish` gives back the destination.
 macro_rules! impl_audio_writer {
     ($ty:ident, $bound:path, $this:ident => $finish:expr) => {
         impl<W> $crate::traits::AudioWriter for $ty<W>
@@ -361,5 +349,4 @@ macro_rules! impl_audio_writer {
     };
 }
 
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 pub(crate) use impl_audio_writer;

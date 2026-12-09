@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests may panic on a failed check")]
-#![cfg(all(feature = "wav", feature = "flac", feature = "aiff"))]
 //! `AudioReader`, `AudioWriter` and `AudioInfo` across the formats.
 
 use std::io::Cursor;
@@ -7,8 +6,8 @@ use std::num::NonZeroU32;
 
 use audio_samples::{AudioSamples, nzu};
 use audio_samples_io::{
-    AudioInfo, AudioReader, AudioWriter, ChannelLayout, Codec, Error, FileType, Format, FormatDetails, StreamedAudioReader,
-    StreamedAudioWriter, create_streamed_with, info, open_streamed_any,
+    AudioInfo, AudioReader, AudioWriter, ChannelLayout, Codec, Error, Format, FormatDetails, StreamedAudioReader,
+    StreamedAudioWriter, WriteOptions, create_stream_to, info, open_stream,
 };
 
 fn stereo(frames: usize) -> AudioSamples<'static, i16> {
@@ -18,9 +17,11 @@ fn stereo(frames: usize) -> AudioSamples<'static, i16> {
 }
 
 /// Writes `audio` through `AudioWriter` into memory as `format`, returning the bytes.
-fn write_through_trait(audio: &AudioSamples<'_, i16>, format: FileType) -> Vec<u8> {
+fn write_through_trait(audio: &AudioSamples<'_, i16>, format: Format) -> Vec<u8> {
+    let opts = WriteOptions::new().format(format);
+    let rate = NonZeroU32::new(44_100).unwrap();
     let mut writer: StreamedAudioWriter<Cursor<Vec<u8>>> =
-        create_streamed_with::<_, i16>(Cursor::new(Vec::new()), 2, 44_100, format).unwrap();
+        create_stream_to::<_, i16>(Cursor::new(Vec::new()), NonZeroU32::new(2).unwrap(), rate, &opts).unwrap();
     // Two blocks, to cover more than one write.
     let frames = audio.samples_per_channel().get();
     let half = frames / 2;
@@ -46,12 +47,8 @@ fn read_all<R: AudioReader>(reader: &mut R) -> Vec<i16> {
 fn every_format_round_trips_through_the_traits() {
     let audio = stereo(10_000);
     let expected = audio.to_interleaved_vec().into_vec();
-    for (file_type, format, ext) in [
-        (FileType::WAV, Format::Wav, "wav"),
-        (FileType::FLAC, Format::Flac, "flac"),
-        (FileType::AIFF, Format::Aiff, "aiff"),
-    ] {
-        let bytes = write_through_trait(&audio, file_type);
+    for (format, ext) in [(Format::Wav, "wav"), (Format::Flac, "flac"), (Format::Aiff, "aiff")] {
+        let bytes = write_through_trait(&audio, format);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(format!("traits.{ext}"));
         std::fs::write(&path, &bytes).unwrap();
@@ -63,7 +60,7 @@ fn every_format_round_trips_through_the_traits() {
         assert_eq!(meta.channel_layout, Some(ChannelLayout::STEREO));
         assert_eq!(meta.bits_per_sample, Some(16));
 
-        let mut reader: StreamedAudioReader<_> = open_streamed_any(&path).unwrap();
+        let mut reader: StreamedAudioReader<_> = open_stream(&path).unwrap();
         assert_eq!(reader.info(), &meta, "{ext}: reader and info() agree");
         assert_eq!(reader.remaining(), Some(10_000));
         assert_eq!(read_all(&mut reader), expected, "{ext}");
@@ -105,7 +102,7 @@ fn a_mismatched_buffer_is_an_invalid_argument() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.wav");
     audio_samples_io::write(&path, &audio).unwrap();
-    let mut reader = open_streamed_any(&path).unwrap();
+    let mut reader = open_stream(&path).unwrap();
     let mut mono = AudioSamples::<f32>::zeros_mono(nzu!(100), NonZeroU32::new(44_100).unwrap());
     let err = reader.read_into(&mut mono, nzu!(100)).unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err}");

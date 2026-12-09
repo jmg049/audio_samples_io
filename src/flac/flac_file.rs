@@ -39,7 +39,7 @@ use crate::{
         md5::Md5,
     },
     traits::{AudioFile, AudioFileRead},
-    types::{AudioDataSource, OpenOptions, ValidatedSampleType, channel_frame_view},
+    types::{AudioDataSource, ValidatedSampleType, channel_frame_view},
 };
 
 /// Maximum FLAC file size we'll handle (4GB)
@@ -454,7 +454,7 @@ impl<'a> FlacFile<'a> {
             block_align,
             total_all_channels,
             duration,
-            crate::types::FileType::FLAC,
+            crate::Format::Flac,
             self.sample_type.into(),
         ))
     }
@@ -471,13 +471,13 @@ impl<'a> FlacFile<'a> {
 
 impl<'a> AudioFile for FlacFile<'a> {
     #[deny(clippy::indexing_slicing)]
-    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> Result<Self>
+    fn open<P: AsRef<Path>>(fp: P) -> Result<Self>
     where
         Self: Sized,
     {
         let path = fp.as_ref().to_path_buf();
         let file = File::open(&path)?;
-        Self::from_file(file, path, options)
+        Self::from_file(file, path)
     }
 
     fn len(&self) -> u64 {
@@ -488,7 +488,7 @@ impl<'a> AudioFile for FlacFile<'a> {
 impl<'a> FlacFile<'a> {
     /// Parse an open FLAC file, mapped or read into memory as `options` say.
     #[deny(clippy::indexing_slicing)]
-    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> Result<Self> {
+    pub(crate) fn from_file(file: File, path: PathBuf) -> Result<Self> {
         let file_size = file.metadata()?.len();
 
         if file_size > MAX_FLAC_SIZE {
@@ -498,7 +498,7 @@ impl<'a> FlacFile<'a> {
             ));
         }
 
-        let use_mmap = options.use_memory_map && file_size <= MAX_MMAP_SIZE;
+        let use_mmap = file_size <= MAX_MMAP_SIZE;
 
         let data_source: AudioDataSource<'a> = if use_mmap {
             AudioDataSource::MemoryMapped(unsafe { MmapOptions::new().map(&file)? })
@@ -728,6 +728,27 @@ where
     T: StandardSample + 'static,
 {
     write_flac_stream::<_, T, T>(writer, audio, level, [0; 16])
+}
+
+/// Write a whole FLAC stream of samples of type `U` to any destination, each converted from `T`
+/// as it is encoded; with `md5`, STREAMINFO holds the signature of the audio.
+pub(crate) fn write_flac_to<W, T, U>(
+    writer: W,
+    audio: &AudioSamples<T>,
+    level: CompressionLevel,
+    md5: bool,
+) -> Result<()>
+where
+    W: Write,
+    T: StandardSample + ConvertTo<U> + 'static,
+    U: StandardSample + 'static,
+{
+    let digest = if md5 {
+        audio_md5::<T, U>(channel_frame_view(audio))
+    } else {
+        [0; 16]
+    };
+    write_flac_stream::<_, T, U>(writer, audio, level, digest)
 }
 
 /// Write a whole FLAC file of samples of type `U`, each converted from `T` as it is encoded, so
@@ -1081,7 +1102,7 @@ mod tests {
     fn test_read_test_flac_as_i16() {
         let flac_path = Path::new("resources/test.flac");
         let flac_file =
-            FlacFile::open_with_options(flac_path, OpenOptions::default()).expect("Failed to open test FLAC file");
+            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<i16>().expect("read as i16");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1096,7 +1117,7 @@ mod tests {
     fn test_read_test_flac_as_i32() {
         let flac_path = Path::new("resources/test.flac");
         let flac_file =
-            FlacFile::open_with_options(flac_path, OpenOptions::default()).expect("Failed to open test FLAC file");
+            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<i32>().expect("read as i32");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1107,7 +1128,7 @@ mod tests {
     fn test_read_test_flac_as_f32() {
         let flac_path = Path::new("resources/test.flac");
         let flac_file =
-            FlacFile::open_with_options(flac_path, OpenOptions::default()).expect("Failed to open test FLAC file");
+            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<f32>().expect("read as f32");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1118,7 +1139,7 @@ mod tests {
     fn test_read_test_flac_as_f64() {
         let flac_path = Path::new("resources/test.flac");
         let flac_file =
-            FlacFile::open_with_options(flac_path, OpenOptions::default()).expect("Failed to open test FLAC file");
+            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<f64>().expect("read as f64");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1129,7 +1150,7 @@ mod tests {
     fn test_read_test_flac_as_i24() {
         let flac_path = Path::new("resources/test.flac");
         let flac_file =
-            FlacFile::open_with_options(flac_path, OpenOptions::default()).expect("Failed to open test FLAC file");
+            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<I24>().expect("read as I24");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1141,11 +1162,11 @@ mod tests {
     fn test_read_test_flac_consistent_metadata() {
         let flac_path = Path::new("resources/test.flac");
 
-        let flac_i16 = FlacFile::open_with_options(flac_path, OpenOptions::default()).unwrap();
+        let flac_i16 = FlacFile::open(flac_path).unwrap();
         let a_i16 = flac_i16.read::<i16>().unwrap();
-        let flac_f32 = FlacFile::open_with_options(flac_path, OpenOptions::default()).unwrap();
+        let flac_f32 = FlacFile::open(flac_path).unwrap();
         let a_f32 = flac_f32.read::<f32>().unwrap();
-        let flac_f64 = FlacFile::open_with_options(flac_path, OpenOptions::default()).unwrap();
+        let flac_f64 = FlacFile::open(flac_path).unwrap();
         let a_f64 = flac_f64.read::<f64>().unwrap();
 
         assert_eq!(a_i16.num_channels(), a_f32.num_channels());
@@ -1161,9 +1182,9 @@ mod tests {
     fn test_read_test_flac_cross_type_content_similarity() {
         let flac_path = Path::new("resources/test.flac");
 
-        let flac_i16 = FlacFile::open_with_options(flac_path, OpenOptions::default()).unwrap();
+        let flac_i16 = FlacFile::open(flac_path).unwrap();
         let a_i16 = flac_i16.read::<i16>().unwrap();
-        let flac_f64 = FlacFile::open_with_options(flac_path, OpenOptions::default()).unwrap();
+        let flac_f64 = FlacFile::open(flac_path).unwrap();
         let a_f64 = flac_f64.read::<f64>().unwrap();
 
         let interleaved_i16 = a_i16.to_interleaved_vec();
@@ -1182,7 +1203,7 @@ mod tests {
         let flac_file = FlacFile::open(flac_path).expect("open");
 
         let info = flac_file.base_info().expect("base_info");
-        assert_eq!(info.file_type, crate::types::FileType::FLAC);
+        assert_eq!(info.file_type, crate::Format::Flac);
         assert!(info.sample_rate.get() > 0);
         assert!(info.channels > 0);
         assert!(info.total_samples > 0);
@@ -1194,7 +1215,7 @@ mod tests {
     #[test]
     fn test_flac_base_info_total_samples_consistent() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file = FlacFile::open_with_options(flac_path, OpenOptions::default()).unwrap();
+        let flac_file = FlacFile::open(flac_path).unwrap();
         let info = flac_file.base_info().unwrap();
         let audio = flac_file.read::<i16>().unwrap();
 
@@ -1222,7 +1243,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine_i16, level).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
 
         assert_eq!(back.sample_rate(), sr, "sample rate mismatch ({tag})");
@@ -1261,7 +1282,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine_i24, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<I24>().unwrap();
 
         assert_eq!(back.sample_rate(), sr);
@@ -1282,7 +1303,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine_i32, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i32>().unwrap();
 
         assert_eq!(back.sample_rate(), sr);
@@ -1301,7 +1322,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<f32>().unwrap();
 
         assert_eq!(back.sample_rate(), sr);
@@ -1322,7 +1343,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine_f64, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<f64>().unwrap();
 
         assert_eq!(back.sample_rate(), sr);
@@ -1344,7 +1365,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine_i16, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
 
         let orig: Vec<f64> = sine_i16
@@ -1398,7 +1419,7 @@ mod tests {
             write_flac(BufWriter::new(file), &stereo, CompressionLevel::DEFAULT).expect("write");
         }
 
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().expect("read stereo DEFAULT (1)");
         assert_eq!(back.num_channels().get(), 2, "should have 2 channels");
         assert_eq!(back.samples_per_channel(), stereo.samples_per_channel(), "sample count");
@@ -1434,7 +1455,7 @@ mod tests {
                 write_flac(BufWriter::new(file), &audio, CompressionLevel::DEFAULT)
                     .unwrap_or_else(|e| panic!("write {n_samples} samples: {e}"));
             }
-            let flac = FlacFile::open_with_options(&path, OpenOptions::default()).unwrap();
+            let flac = FlacFile::open(&path).unwrap();
             flac.read::<i16>()
                 .unwrap_or_else(|e| panic!("read {n_samples} samples: {e}"));
             fs::remove_file(&path).ok();
@@ -1466,7 +1487,7 @@ mod tests {
             let file = File::create(&out_path2).expect("create");
             write_flac(BufWriter::new(file), &stereo_250ms, CompressionLevel::DEFAULT).expect("write 250 ms stereo");
         }
-        let flac2 = FlacFile::open_with_options(&out_path2, OpenOptions::default()).unwrap();
+        let flac2 = FlacFile::open(&out_path2).unwrap();
         let back2 = flac2.read::<i16>().expect("read 250 ms stereo at DEFAULT");
         assert_eq!(back2.num_channels().get(), 2);
         assert_eq!(back2.samples_per_channel(), stereo_250ms.samples_per_channel());
@@ -1509,7 +1530,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &stereo, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
 
         assert_eq!(back.num_channels().get(), 2);
@@ -1545,7 +1566,7 @@ mod tests {
             // FASTEST for lossless constant-value recovery
             write_flac(BufWriter::new(file), &audio, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
 
         assert_eq!(back.num_channels().get(), 4);
@@ -1578,7 +1599,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
         assert_eq!(back.sample_rate().get(), hz, "sample rate should be preserved");
         assert_eq!(back.samples_per_channel(), sine.samples_per_channel());
@@ -1617,7 +1638,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
         assert_eq!(back.samples_per_channel(), sine.samples_per_channel());
         fs::remove_file(&out_path).ok();
@@ -1636,7 +1657,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &sine, CompressionLevel::FASTEST).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
         assert_eq!(
             back.samples_per_channel().get(),
@@ -1658,7 +1679,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &silence, CompressionLevel::DEFAULT).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
 
         assert_eq!(back.samples_per_channel().get(), 4096);
@@ -1686,7 +1707,7 @@ mod tests {
             let file = File::create(&out_path).expect("create");
             write_flac(BufWriter::new(file), &audio, CompressionLevel::DEFAULT).expect("write");
         }
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).unwrap();
+        let flac = FlacFile::open(&out_path).unwrap();
         let back = flac.read::<i16>().unwrap();
 
         let back_v: Vec<i16> = back.to_interleaved_vec().into_iter().collect();
@@ -1717,7 +1738,7 @@ mod tests {
                 let file = File::create(&out_path).expect("create");
                 write_flac(BufWriter::new(file), &sine, level).expect("write");
             }
-            let flac = FlacFile::open_with_options(&out_path, OpenOptions::default())
+            let flac = FlacFile::open(&out_path)
                 .unwrap_or_else(|e| panic!("level {:?}: open failed: {e}", level));
             // All levels must produce readable files with correct structure.
             let back = flac
@@ -1923,26 +1944,20 @@ mod tests {
         fs::remove_file(&out_path).ok();
     }
 
-    #[test]
-    fn test_lib_open_test_flac() {
-        let file = crate::open("resources/test.flac").expect("lib::open");
-        assert!(!file.is_empty(), "opened file should have non-zero length");
-    }
-
     // =========================================================================
     // I. Error cases
     // =========================================================================
 
     #[test]
     fn test_open_nonexistent_file_fails() {
-        let result = FlacFile::open_with_options(Path::new("resources/does_not_exist.flac"), OpenOptions::default());
+        let result = FlacFile::open(Path::new("resources/does_not_exist.flac"));
         assert!(result.is_err(), "opening nonexistent file should fail");
     }
 
     #[test]
     fn test_open_wav_as_flac_fails() {
         // Pass a WAV file to FlacFile — should fail because FLAC marker is missing
-        let result = FlacFile::open_with_options(Path::new("resources/test.wav"), OpenOptions::default());
+        let result = FlacFile::open(Path::new("resources/test.wav"));
         assert!(result.is_err(), "opening a WAV as a FLAC should return an error");
     }
 
@@ -1966,7 +1981,7 @@ mod tests {
     fn test_flac_open_read_i16() {
         let flac_path = Path::new("resources/test.flac");
         let flac_file =
-            FlacFile::open_with_options(flac_path, OpenOptions::default()).expect("Failed to open test FLAC file");
+            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
 
         let audio = flac_file.read::<i16>().expect("Failed to read FLAC samples as i16");
 
@@ -1988,7 +2003,7 @@ mod tests {
             write_flac(writer, &sine_i16, CompressionLevel::FASTEST).expect("write_flac");
         }
 
-        let flac = FlacFile::open_with_options(&out_path, OpenOptions::default()).expect("open roundtrip file");
+        let flac = FlacFile::open(&out_path).expect("open roundtrip file");
         let read_back = flac.read::<i16>().expect("read i16");
 
         assert_eq!(read_back.sample_rate(), sr);

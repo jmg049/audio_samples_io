@@ -1,11 +1,10 @@
-//! Integration tests for the streaming FLAC writer (`create_streamed_flac` /
+//! Integration tests for the streaming FLAC writer (`create_stream` /
 //! `StreamedFlacWriter`).
 //!
 //! These mirror the structure of `tests/wav_write.rs`: round-trip through the public API
 //! and check stream structure (sample rate, channels, sample count). Exact sample values
 //! are checked in `tests/flac_encode_lossless.rs`.
 
-#![cfg(feature = "flac")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,15 +16,29 @@
 use std::io::Cursor;
 use std::time::Duration;
 
+use std::num::NonZeroU32;
+
 use audio_samples::{AudioSamples, channels, nzu, sample_rate, sine_wave};
+use audio_samples_io::flac::StreamedFlacWriter;
 use audio_samples_io::traits::AudioWriter;
-use audio_samples_io::{create_streamed_flac, create_streamed_flac_writer, info, read};
+use audio_samples_io::{create_stream, info, read};
+
+/// A streamed writer to `path` with `channels` channels at `rate` Hz, storing `T`.
+fn create<T: audio_samples::traits::StandardSample + 'static>(
+    path: &std::path::Path,
+    channels: u32,
+    rate: u32,
+) -> audio_samples_io::StreamedAudioWriter<std::io::BufWriter<std::fs::File>> {
+    let channels = NonZeroU32::new(channels).expect("channels");
+    let rate = NonZeroU32::new(rate).expect("rate");
+    create_stream::<_, T>(path, channels, rate).expect("create streaming FLAC writer")
+}
 
 fn tmp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(name)
 }
 
-/// A single chunk written and finished round-trips with the right structure.
+/// A single chunk written and finalized round-trips with the right structure.
 #[test]
 fn stream_write_single_chunk_roundtrips() {
     let sr = sample_rate!(44100);
@@ -34,7 +47,7 @@ fn stream_write_single_chunk_roundtrips() {
 
     let path = tmp("aio_flac_stream_single.flac");
     {
-        let mut writer = create_streamed_flac::<_, i16>(&path, 1, 44100).expect("create streaming FLAC writer");
+        let mut writer = create::<i16>(&path, 1, 44100);
         writer.write(&audio).expect("write");
         assert_eq!(writer.frames_written(), expected as u64);
         writer.finish().expect("finish");
@@ -63,7 +76,7 @@ fn stream_write_multi_chunk_accumulates() {
 
     let path = tmp("aio_flac_stream_multi.flac");
     {
-        let mut writer = create_streamed_flac::<_, i16>(&path, 1, 44100).expect("create writer");
+        let mut writer = create::<i16>(&path, 1, 44100);
         writer.write(&chunk_a).expect("write a");
         writer.write(&chunk_b).expect("write b");
         writer.write(&chunk_c).expect("write c");
@@ -89,7 +102,7 @@ fn stream_write_stereo_roundtrips() {
 
     let path = tmp("aio_flac_stream_stereo.flac");
     {
-        let mut writer = create_streamed_flac::<_, i16>(&path, 2, 48000).expect("create writer");
+        let mut writer = create::<i16>(&path, 2, 48000);
         writer.write(&audio).expect("write stereo");
         writer.finish().expect("finish");
     }
@@ -114,7 +127,7 @@ fn stream_write_f32_24bit_roundtrips() {
 
     let path = tmp("aio_flac_stream_f32.flac");
     {
-        let mut writer = create_streamed_flac::<_, f32>(&path, 1, 44100).expect("create writer");
+        let mut writer = create::<f32>(&path, 1, 44100);
         writer.write(&audio).expect("write f32");
         writer.finish().expect("finish");
     }
@@ -136,7 +149,7 @@ fn stream_write_in_memory_cursor() {
     let mut buffer = Vec::new();
     {
         let cursor = Cursor::new(&mut buffer);
-        let mut writer = create_streamed_flac_writer::<_, i16>(cursor, 1, 22050).expect("create cursor writer");
+        let mut writer = StreamedFlacWriter::new_i16(cursor, 1, 22050).expect("create cursor writer");
         writer.write(&audio).expect("write");
         writer.finish().expect("finish");
     }
@@ -158,7 +171,7 @@ fn stream_write_channel_mismatch_errors() {
     let mono = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.02), sr, 0.5).expect("generate signal");
 
     let path = tmp("aio_flac_stream_mismatch.flac");
-    let mut writer = create_streamed_flac::<_, i16>(&path, 2, 44100).expect("create stereo writer");
+    let mut writer = create::<i16>(&path, 2, 44100);
     let result = writer.write(&mono);
     assert!(
         result.is_err(),
@@ -169,13 +182,10 @@ fn stream_write_channel_mismatch_errors() {
     std::fs::remove_file(&path).ok();
 }
 
-/// The format-agnostic [`create_streamed`] dispatches on the file extension and round-trips
-/// for both WAV and FLAC through one code path. (Requires the `wav` feature too.)
-#[cfg(feature = "wav")]
+/// The format-agnostic [`create_stream`] dispatches on the file extension and round-trips
+/// for both WAV and FLAC through one code path.
 #[test]
-fn unified_create_streamed_dispatches_by_extension() {
-    use audio_samples_io::create_streamed;
-
+fn unified_create_stream_dispatches_by_extension() {
     let sr = sample_rate!(44100);
     let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.05), sr, 0.5).expect("generate signal");
     let expected = audio.samples_per_channel().get();
@@ -183,7 +193,7 @@ fn unified_create_streamed_dispatches_by_extension() {
     for ext in ["wav", "flac"] {
         let path = tmp(&format!("aio_unified_stream.{ext}"));
         {
-            let mut writer = create_streamed::<_, i16>(&path, 1, 44100).expect("create_streamed");
+            let mut writer = create::<i16>(&path, 1, 44100);
             writer.write(&audio).expect("write");
             writer.finish().expect("finish");
         }
@@ -194,28 +204,26 @@ fn unified_create_streamed_dispatches_by_extension() {
     }
 }
 
-/// [`create_streamed_with`] writes either format to an in-memory cursor given an explicit
-/// [`FileType`]. (Requires the `wav` feature too.)
-#[cfg(feature = "wav")]
+/// [`create_stream_to`](audio_samples_io::create_stream_to) writes either format to an
+/// in-memory cursor given an explicit [`Format`](audio_samples_io::Format).
 #[test]
-fn unified_create_streamed_with_explicit_format() {
-    use std::io::Cursor;
-
-    use audio_samples_io::create_streamed_with;
-    use audio_samples_io::types::FileType;
+fn unified_create_stream_to_explicit_format() {
+    use audio_samples_io::{Format, WriteOptions, create_stream_to};
 
     let sr = sample_rate!(44100);
     let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.03), sr, 0.5).expect("generate signal");
     let expected = audio.samples_per_channel().get();
 
     for (format, ext, magic) in [
-        (FileType::WAV, "wav", &b"RIFF"[..]),
-        (FileType::FLAC, "flac", &b"fLaC"[..]),
+        (Format::Wav, "wav", &b"RIFF"[..]),
+        (Format::Flac, "flac", &b"fLaC"[..]),
     ] {
         let mut buf = Vec::new();
         {
             let cursor = Cursor::new(&mut buf);
-            let mut writer = create_streamed_with::<_, i16>(cursor, 1, 44100, format).expect("create_with");
+            let opts = WriteOptions::new().format(format);
+            let mut writer =
+                create_stream_to::<_, i16>(cursor, channels!(1), sr, &opts).expect("create_stream_to");
             writer.write(&audio).expect("write");
             writer.finish().expect("finish");
         }

@@ -1,7 +1,6 @@
 //! Streamed reads of IMA and Microsoft ADPCM WAV data give the same samples as whole-file reads,
 //! through every read method, after seeks into the middle of blocks, and with a final block that
 //! is cut short.
-#![cfg(feature = "wav")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -16,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use audio_samples::AudioSamples;
 use audio_samples_io::traits::{AudioFile, AudioFileRead};
 use audio_samples_io::wav::StreamedWavFile;
-use audio_samples_io::{OpenOptions, WavFile};
+use audio_samples_io::{WavFile};
 
 /// Bytes from a fixed pseudo-random sequence. Any bytes decode as ADPCM.
 fn noise(len: usize, seed: u32) -> Vec<u8> {
@@ -119,7 +118,7 @@ fn cases() -> Vec<Case> {
                 std::thread::current().id()
             ));
             std::fs::write(&path, &bytes).expect("write the test file");
-            let file = WavFile::open_with_options(&path, OpenOptions::default()).expect("open");
+            let file = WavFile::open(&path).expect("open");
             let expected = file
                 .read::<i16>()
                 .expect("whole-file read")

@@ -1,4 +1,3 @@
-#![cfg(feature = "flac")]
 //! Encoded streams decode to the input, through this crate's decoder and the reference `flac`
 //! tool when it is installed.
 #![allow(
@@ -15,7 +14,7 @@ use std::process::{Command, Stdio};
 use audio_samples::{AudioSamples, I24, sample_rate};
 use audio_samples_io::flac::{CompressionLevel, FlacFile, StreamedFlacWriter, write_flac};
 use audio_samples_io::traits::{AudioFile, AudioFileRead, AudioWriter};
-use audio_samples_io::types::{OpenOptions, ValidatedSampleType};
+use audio_samples_io::types::{ValidatedSampleType};
 use ndarray::{Array1, Array2, ShapeBuilder};
 
 fn noise(state: &mut u64) -> i64 {
@@ -152,7 +151,7 @@ fn i16_decodes_to_the_input_at_every_level() {
 
                     let path = dir.join(format!("flac_lossless_{channels}_{frames}_{level}.flac"));
                     std::fs::write(&path, &bytes).unwrap();
-                    let flac = FlacFile::open_with_options(&path, OpenOptions::default()).unwrap();
+                    let flac = FlacFile::open(&path).unwrap();
                     let back = flac.read::<i16>().unwrap();
                     assert!(
                         back.to_interleaved_vec()
@@ -185,7 +184,7 @@ fn i24_writes_the_sample_values() {
                 check_reference(&bytes, 24, &interleaved(&signal), &context);
                 let path = std::env::temp_dir().join(format!("flac_lossless_i24_{channels}_{level}.flac"));
                 std::fs::write(&path, &bytes).unwrap();
-                let flac = FlacFile::open_with_options(&path, OpenOptions::default()).unwrap();
+                let flac = FlacFile::open(&path).unwrap();
                 let back = flac.read::<I24>().unwrap();
                 assert!(
                     back.to_interleaved_vec()

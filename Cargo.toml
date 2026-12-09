@@ -60,8 +60,11 @@ symphonia = { version = "0.6", default-features = false, features = ["flac"] }
 tempfile = "3"
 
 [features]
-default = ["wav"]
-full = ["wav", "flac", "aiff", "flac-parallel", "colored"]
+# WAV, FLAC and AIFF are this crate's own code and always built. Codec crates are features; the
+# default set reads and writes every format this crate has.
+default = ["opus"]
+full = ["opus", "flac-parallel"]
+opus = ["dep:ruopus"]
 colored = ["dep:colored"]
 simd = ["audio_samples/simd"]
 flac-parallel = ["dep:rayon"]
@@ -72,28 +75,20 @@ benchmark_reporting = [
     "dep:serde_json",
     "dep:walkdir",
 ]
-numpy = ["dep:numpy", "dep:pyo3", "wav"]
-
-wav = []
-flac = []
-aiff = []
-opus = ["dep:ruopus"]
+numpy = ["dep:numpy", "dep:pyo3"]
 resampling = ["audio_samples/resampling"]
 
 [[bench]]
 name = "wav_rw"
 harness = false
-required-features = ["wav"]
 
 [[bench]]
 name = "flac_rw"
 harness = false
-required-features = ["flac"]
 
 [[bench]]
 name = "streamed_read"
 harness = false
-required-features = ["wav", "flac", "aiff"]
 
 [[bin]]
 name = "benchmark_reporter"

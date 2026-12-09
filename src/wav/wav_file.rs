@@ -23,7 +23,7 @@ use crate::{
     error::{Error, Result, ErrorPosition, bytes_at},
     traits::{AudioFile, AudioFileRead},
     types::{
-        AudioDataSource, BaseAudioInfo, FileType, OpenOptions, ValidatedSampleType, WriteOptions, channel_frame_view,
+        AudioDataSource, BaseAudioInfo, ValidatedSampleType, WriteOptions, channel_frame_view,
     },
     wav::{
         Companding, FormatCode,
@@ -105,7 +105,7 @@ impl<'a> WavFile<'a> {
         DataChunk::from_bytes(self.data_bytes())
     }
 
-    // The ranges come from the chunk walk in `open_with_options`, which keeps every chunk inside
+    // The ranges come from the chunk walk in `from_file`, which keeps every chunk inside
     // the file, so `get` always finds them.
 
     #[inline]
@@ -243,7 +243,7 @@ impl<'a> WavFile<'a> {
             let duration = Duration::from_secs_f64(total_frames as f64 / sample_rate.get() as f64);
             (self.total_samples(), duration)
         };
-        let file_type = FileType::WAV;
+        let file_type = crate::Format::Wav;
         let sample_type = self.sample_type();
         let bytes_per_sample = (bits_per_sample as usize / 8) as u16;
 
@@ -273,13 +273,13 @@ impl<'a> WavFile<'a> {
 
 impl<'a> AudioFile for WavFile<'a> {
     #[deny(clippy::indexing_slicing)]
-    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> Result<Self>
+    fn open<P: AsRef<Path>>(fp: P) -> Result<Self>
     where
         Self: Sized,
     {
         let path = fp.as_ref().to_path_buf();
         let file = File::open(&path)?;
-        Self::from_file(file, path, options)
+        Self::from_file(file, path)
     }
 
     fn len(&self) -> u64 {
@@ -290,10 +290,10 @@ impl<'a> AudioFile for WavFile<'a> {
 impl<'a> WavFile<'a> {
     /// Parse an open WAV file, mapped or read into memory as `options` say.
     #[deny(clippy::indexing_slicing)]
-    pub(crate) fn from_file(file: File, path: PathBuf, options: OpenOptions) -> Result<Self> {
+    pub(crate) fn from_file(file: File, path: PathBuf) -> Result<Self> {
         let file_size = file.metadata()?.len();
 
-        let use_mmap = options.use_memory_map && file_size <= MAX_MMAP_SIZE;
+        let use_mmap = file_size <= MAX_MMAP_SIZE;
 
         let audio_data_source: AudioDataSource<'a> = if use_mmap {
             let mmap = unsafe { MmapOptions::new().map(&file)? };
@@ -504,7 +504,7 @@ impl<'a> WavFile<'a> {
 /// Parse just the WAV header from a seekable reader, returning audio metadata and the byte offset
 /// where the `data` chunk payload begins.
 ///
-/// Unlike [`WavFile::open_with_options`] this never loads or maps the audio payload — it stops
+/// Unlike [`crate::AudioFile::open`] this never loads or maps the audio payload — it stops
 /// scanning as soon as it has seen the `fmt ` and `data` chunk headers.  On a typical WAV file the
 /// header fits in the first 8 KiB read by the `BufReader`, so this triggers at most one read
 /// syscall regardless of file size.
@@ -697,7 +697,7 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
         block_align,
         total_samples,
         duration,
-        FileType::WAV,
+        crate::Format::Wav,
         sample_type.into(),
     );
     let audio_info = fmt_chunk.audio_info(sample_type, Some(total_frames as u64), is_rf64)?;
@@ -1162,7 +1162,12 @@ pub(crate) fn wav_header_from(
 /// general path: a compressed format, or anything unusual about it, which that path reports
 /// properly.
 #[cfg(all(any(unix, windows), target_endian = "little"))]
-pub(crate) fn read_direct<T>(file: &File, head: &[u8], len: u64) -> Option<AudioSamples<'static, T>>
+pub(crate) fn read_direct<T>(
+    file: &File,
+    head: &[u8],
+    len: u64,
+    range: Option<(u64, Option<u64>)>,
+) -> Option<crate::error::Result<AudioSamples<'static, T>>>
 where
     T: StandardSample + 'static,
 {
@@ -1176,10 +1181,29 @@ where
         return None;
     }
     let channels = info.channels as usize;
-    let total = info.total_samples;
-    if channels == 0 || total == 0 || total % channels != 0 {
+    let file_total = info.total_samples;
+    if channels == 0 || file_total == 0 || file_total % channels != 0 {
         return None;
     }
+    // A frame range: the samples from its first frame, up to its end or the file's.
+    let (offset, total) = match range {
+        None => (offset, file_total),
+        Some((start, end)) => {
+            let frames = (file_total / channels) as u64;
+            let end = end.map_or(frames, |e| e.min(frames));
+            if start >= end {
+                return Some(Err(crate::Error::invalid_input(format!(
+                    "frames {start}..{end} hold no frame of a file of {frames} frames"
+                ))));
+            }
+            let sample_bytes = ValidatedSampleType::try_from(info.sample_type).ok()?.bytes_per_sample().get() as u64;
+            let frame_bytes = sample_bytes * channels as u64;
+            (
+                offset + start * frame_bytes,
+                usize::try_from(end - start).ok()?.checked_mul(channels)?,
+            )
+        },
+    };
     let file_type = ValidatedSampleType::try_from(info.sample_type).ok()?;
     let mut samples: Vec<T> = Vec::with_capacity(total);
     if info.sample_type == T::SAMPLE_TYPE && TypeId::of::<T>() != TypeId::of::<I24>() {
@@ -1198,17 +1222,17 @@ where
     // SAFETY: every sample of the first `total` was just written.
     unsafe { samples.set_len(total) };
     if channels == 1 {
-        AudioSamples::new_mono(Array1::from_vec(samples), info.sample_rate).ok()
+        AudioSamples::new_mono(Array1::from_vec(samples), info.sample_rate).ok().map(Ok)
     } else {
         let array = Array2::from_shape_vec((channels, total / channels).f(), samples).ok()?;
-        AudioSamples::new_multi_channel(array, info.sample_rate).ok()
+        AudioSamples::new_multi_channel(array, info.sample_rate).ok().map(Ok)
     }
 }
 
 /// Optional metadata chunks written after the audio `data` chunk.
 ///
 /// Lets callers persist tags and markers that would otherwise be lost on a read→write round-trip.
-/// Build one and pass it to [`crate::write_with_metadata`] or [`crate::write_with_metadata_to`],
+/// Build one and pass it to [`WriteOptions::wav_metadata`](crate::WriteOptions::wav_metadata),
 /// or to the streamed writers through [`StreamedWavWriter::set_metadata`](crate::wav::StreamedWavWriter::set_metadata)
 /// and [`WavSink::with_metadata`](crate::wav::WavSink::with_metadata).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -1241,7 +1265,8 @@ impl WavMetadata {
 }
 
 // Write complete WAV file to a writer
-pub(crate) fn write_wav<T, W>(writer: W, audio: &AudioSamples<T>, opts: WriteOptions) -> Result<()>
+#[cfg(test)]
+pub(crate) fn write_wav<T, W>(writer: W, audio: &AudioSamples<T>, opts: &WriteOptions) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
@@ -1250,32 +1275,36 @@ where
 }
 
 /// Write a complete WAV file, appending optional metadata chunks (LIST/INFO, cue) after the data.
+#[cfg(test)]
 pub(crate) fn write_wav_with_metadata<T, W>(
     writer: W,
     audio: &AudioSamples<T>,
-    opts: WriteOptions,
+    opts: &WriteOptions,
     metadata: &WavMetadata,
 ) -> Result<()>
 where
     T: StandardSample + 'static,
     W: Write,
 {
-    write_wav_parts::<T, T, W, _>(writer, audio, opts, metadata, |writer, header, view, offset| {
-        crate::fastio::write_interleaved_le::<T, T, _>(writer, header, view, offset).map(|_| ())
-    })
+    write_wav_as::<T, T, W>(writer, audio, opts, metadata)
 }
 
-/// [`write_wav_with_metadata`] to a file, which large samples on tmpfs reach through a mapping.
-pub(crate) fn write_wav_file<T>(
-    file: &mut std::fs::File,
+/// [`write_wav_with_metadata`] storing samples of type `U`, each converted from `T` as it is
+/// written.
+pub(crate) fn write_wav_as<T, U, W>(
+    writer: W,
     audio: &AudioSamples<T>,
-    opts: WriteOptions,
+    opts: &WriteOptions,
     metadata: &WavMetadata,
 ) -> Result<()>
 where
-    T: StandardSample + Sync + 'static,
+    T: StandardSample + ConvertTo<U> + 'static,
+    U: StandardSample + 'static,
+    W: Write,
 {
-    write_wav_file_as::<T, T>(file, audio, opts, metadata)
+    write_wav_parts::<T, U, W, _>(writer, audio, opts, metadata, |writer, header, view, offset| {
+        crate::fastio::write_interleaved_le::<T, U, _>(writer, header, view, offset).map(|_| ())
+    })
 }
 
 /// Write a complete WAV file of samples of type `U`, each converted from `T` as it is written, so
@@ -1283,7 +1312,7 @@ where
 pub(crate) fn write_wav_file_as<T, U>(
     file: &mut std::fs::File,
     audio: &AudioSamples<T>,
-    opts: WriteOptions,
+    opts: &WriteOptions,
     metadata: &WavMetadata,
 ) -> Result<()>
 where
@@ -1304,7 +1333,7 @@ where
 fn write_wav_parts<T, U, W, F>(
     writer: W,
     audio: &AudioSamples<T>,
-    opts: WriteOptions,
+    opts: &WriteOptions,
     metadata: &WavMetadata,
     write_samples: F,
 ) -> Result<()>
@@ -1439,7 +1468,7 @@ mod wav_tests {
     #[test]
     fn test_wav_open() {
         let wav_path = Path::new("resources/test.wav");
-        let wav_file = WavFile::open_with_options(wav_path, OpenOptions::default());
+        let wav_file = WavFile::open(wav_path);
         assert!(wav_file.is_ok(), "Failed to open test WAV file");
     }
 
@@ -1447,7 +1476,7 @@ mod wav_tests {
     fn test_wav_fmt_chunk() {
         let wav_path = Path::new("resources/test.wav");
         let wav_file =
-            WavFile::open_with_options(wav_path, OpenOptions::default()).expect("Failed to open test WAV file");
+            WavFile::open(wav_path).expect("Failed to open test WAV file");
         let fmt_chunk = wav_file.fmt_chunk();
         assert_eq!(fmt_chunk.format_code(), FormatCode::Pcm, "Format code mismatch");
         assert_eq!(fmt_chunk.sample_rate(), 44100, "Sample rate mismatch");
@@ -1458,7 +1487,7 @@ mod wav_tests {
     fn test_wav_data_chunk() {
         let wav_path = Path::new("resources/test.wav");
         let wav_file =
-            WavFile::open_with_options(wav_path, OpenOptions::default()).expect("Failed to open test WAV file");
+            WavFile::open(wav_path).expect("Failed to open test WAV file");
 
         let audio = wav_file.read::<i16>();
         assert!(audio.is_ok(), "Failed to read audio samples from DATA chunk");
@@ -1468,7 +1497,7 @@ mod wav_tests {
     fn test_wav_properties() {
         let wav_path = Path::new("resources/test.wav");
         let wav_file =
-            WavFile::open_with_options(wav_path, OpenOptions::default()).expect("Failed to open test WAV file");
+            WavFile::open(wav_path).expect("Failed to open test WAV file");
 
         let base_info = crate::info(wav_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100), "Sample rate mismatch");
@@ -1508,7 +1537,7 @@ mod wav_tests {
         write_wav(
             std::fs::File::create(&output_path).expect("Failed to create output file"),
             &sine_i16,
-            WriteOptions::default(),
+            &WriteOptions::default(),
         )
         .expect("Failed to write WAV file");
 
@@ -1518,7 +1547,7 @@ mod wav_tests {
 
         // Read back and verify
         let wav_file =
-            WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
+            WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100));
@@ -1550,13 +1579,13 @@ mod wav_tests {
         write_wav(
             std::fs::File::create(&output_path).expect("Failed to create output file"),
             &sine_samples,
-            WriteOptions::default(),
+            &WriteOptions::default(),
         )
         .expect("Failed to write WAV file");
 
         // Read back and verify
         let wav_file =
-            WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
+            WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(48000));
@@ -1588,11 +1617,11 @@ mod wav_tests {
         write_wav(
             std::fs::File::create(&output_path).expect("Failed to create output file"),
             &audio,
-            WriteOptions::default(),
+            &WriteOptions::default(),
         )
         .expect("Failed to write I24 WAV file");
 
-        let wav_file = WavFile::open_with_options(&output_path, OpenOptions::default())
+        let wav_file = WavFile::open(&output_path)
             .expect("Failed to reopen written WAV file");
         let read_samples = wav_file.read::<I24>().expect("Failed to read I24 samples");
 
@@ -1632,13 +1661,13 @@ mod wav_tests {
         write_wav(
             std::fs::File::create(&output_path).expect("Failed to create output file"),
             &stereo,
-            WriteOptions::default(),
+            &WriteOptions::default(),
         )
         .expect("Failed to write stereo WAV file");
 
         // Read back and verify
         let wav_file =
-            WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
+            WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100));
@@ -1669,13 +1698,13 @@ mod wav_tests {
         write_wav(
             std::fs::File::create(&output_path).expect("Failed to create output file"),
             &sine_i16,
-            WriteOptions::default(),
+            &WriteOptions::default(),
         )
         .expect("Failed to write converted WAV file");
 
         // Verify it's written as i16 PCM
         let wav_file =
-            WavFile::open_with_options(&output_path, OpenOptions::default()).expect("Failed to open written WAV file");
+            WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.bits_per_sample, Some(16));
@@ -1714,12 +1743,12 @@ mod wav_tests {
                     write_wav(
                         std::fs::File::create(&output_path).expect("Failed to create output file"),
                         &samples,
-                        WriteOptions::default(),
+                        &WriteOptions::default(),
                     )
                     .expect("Failed to write WAV file");
 
                     // Validate WAV structure
-                    let wav_file = WavFile::open_with_options(&output_path, OpenOptions::default())
+                    let wav_file = WavFile::open(&output_path)
                         .expect("Failed to open WAV file");
                     let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
@@ -1739,12 +1768,12 @@ mod wav_tests {
                     write_wav(
                         std::fs::File::create(&output_path).expect("Failed to create output file"),
                         &samples,
-                        WriteOptions::default(),
+                        &WriteOptions::default(),
                     )
                     .expect("Failed to write WAV file");
 
                     // Validate WAV structure
-                    let wav_file = WavFile::open_with_options(&output_path, OpenOptions::default())
+                    let wav_file = WavFile::open(&output_path)
                         .expect("Failed to open WAV file");
                     let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
@@ -1763,12 +1792,12 @@ mod wav_tests {
                     write_wav(
                         std::fs::File::create(&output_path).expect("Failed to create output file"),
                         &base_sine,
-                        WriteOptions::default(),
+                        &WriteOptions::default(),
                     )
                     .expect("Failed to write WAV file");
 
                     // Validate WAV structure
-                    let wav_file = WavFile::open_with_options(&output_path, OpenOptions::default())
+                    let wav_file = WavFile::open(&output_path)
                         .expect("Failed to open WAV file");
                     let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
@@ -1905,7 +1934,7 @@ mod wav_tests {
         let path = std::env::temp_dir().join(format!("test_no_fact_{}.wav", std::process::id()));
         let wav_bytes = build_wav_with_chunks(false, &[]);
         std::fs::write(&path, &wav_bytes).expect("write test wav");
-        let wav = WavFile::open_with_options(&path, OpenOptions::default()).expect("open test wav");
+        let wav = WavFile::open(&path).expect("open test wav");
         assert!(wav.fact().expect("fact() should not error").is_none());
         std::fs::remove_file(&path).ok();
     }
@@ -1916,7 +1945,7 @@ mod wav_tests {
         let wav_bytes = build_wav_with_chunks(true, &[]);
         std::fs::write(&path, &wav_bytes).expect("write test wav");
 
-        let wav = WavFile::open_with_options(&path, OpenOptions::default()).expect("open test wav");
+        let wav = WavFile::open(&path).expect("open test wav");
         let fact = wav
             .fact()
             .expect("fact() should not error")
@@ -1939,7 +1968,7 @@ mod wav_tests {
         let wav_bytes = build_wav_with_chunks(false, tags);
         std::fs::write(&path, &wav_bytes).expect("write test wav");
 
-        let wav = WavFile::open_with_options(&path, OpenOptions::default()).expect("open test wav");
+        let wav = WavFile::open(&path).expect("open test wav");
         let list = wav
             .list()
             .expect("list() should not error")
@@ -1969,7 +1998,7 @@ mod wav_tests {
         let wav_bytes = build_wav_with_chunks(true, tags);
         std::fs::write(&path, &wav_bytes).expect("write test wav");
 
-        let wav = WavFile::open_with_options(&path, OpenOptions::default()).expect("open test wav");
+        let wav = WavFile::open(&path).expect("open test wav");
         assert_eq!(
             wav.fact()
                 .expect("fact() should not error")

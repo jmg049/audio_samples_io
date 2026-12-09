@@ -5,9 +5,8 @@
 //! `cargo bench --bench streamed_read -- --test` runs every case once without timing it.
 
 use std::{
-    fs::File,
     hint::black_box,
-    io::{BufReader, Cursor},
+    io::Cursor,
     num::{NonZeroU32, NonZeroUsize},
     path::{Path, PathBuf},
     time::Duration,
@@ -17,7 +16,6 @@ use audio_samples::{AudioSamples, AudioTypeConversion, channels};
 use audio_samples_io::{
     AudioReader,
     aiff::StreamedAiffFile,
-    open_streamed, open_streamed_flac,
     wav::StreamedWavFile,
     write,
 };
@@ -92,14 +90,7 @@ fn drain<S: AudioReader>(stream: &mut S, chunk: NonZeroUsize) -> BenchResult<usi
 
 fn read_path(asset: &Asset, chunk: NonZeroUsize) -> BenchResult<usize> {
     match asset.path.extension().and_then(|e| e.to_str()) {
-        Some("wav") => drain(&mut open_streamed(&asset.path)?, chunk),
-        Some("flac") => drain(&mut open_streamed_flac(&asset.path)?, chunk),
-        #[cfg(feature = "opus")]
-        Some("opus") => drain(&mut audio_samples_io::open_streamed_opus(&asset.path)?, chunk),
-        _ => {
-            let reader = BufReader::new(File::open(&asset.path)?);
-            drain(&mut StreamedAiffFile::new_with_path(reader, asset.path.clone())?, chunk)
-        },
+        _ => drain(&mut audio_samples_io::open_stream(&asset.path)?, chunk),
     }
 }
 

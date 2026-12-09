@@ -1,6 +1,5 @@
-//! `write_as` and `write_flac_file_as` give the file that converting first and then writing gives.
+//! Writing with `WriteOptions::encoding` gives the file that converting first and then writing gives.
 
-#![cfg(all(feature = "wav", feature = "flac"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -11,9 +10,14 @@
 
 use std::num::NonZeroUsize;
 
-use audio_samples::{AudioSamples, AudioTypeConversion, I24, sample_rate};
-use audio_samples_io::{CompressionLevel, WriteOptions, write_as, write_flac_file_as, write_with_options};
+use audio_samples::{AudioSamples, AudioTypeConversion, I24, sample_rate, traits::StandardSample};
+use audio_samples_io::{Encoding, ValidatedSampleType, WriteOptions, write_with};
 use ndarray::{Array1, Array2};
+
+/// Options that store the samples as `U`.
+fn stored_as<U: StandardSample>() -> WriteOptions {
+    WriteOptions::new().encoding(Encoding::of(ValidatedSampleType::try_from(U::SAMPLE_TYPE).unwrap()))
+}
 
 fn stereo() -> AudioSamples<'static, f64> {
     let data = Array2::from_shape_fn((2, 30_000), |(c, i)| ((i * (c + 3)) as f64 * 0.013).sin() * 0.7);
@@ -30,8 +34,8 @@ macro_rules! same_file_as_converting_first {
         let dir = tempfile::tempdir().unwrap();
         let direct = dir.path().join(concat!("direct.", $ext));
         let converted = dir.path().join(concat!("converted.", $ext));
-        write_as::<$U, _, _>(&direct, $audio, WriteOptions::default()).unwrap();
-        write_with_options(&converted, &$audio.to_format::<$U>(), WriteOptions::default()).unwrap();
+        write_with(&direct, $audio, &stored_as::<$U>()).unwrap();
+        write_with(&converted, &$audio.to_format::<$U>(), &WriteOptions::default()).unwrap();
         assert_eq!(std::fs::read(&direct).unwrap(), std::fs::read(&converted).unwrap());
     }};
 }
@@ -63,9 +67,8 @@ fn flac_without_md5_differs_only_in_the_signature() {
     let dir = tempfile::tempdir().unwrap();
     let (with, without) = (dir.path().join("with.flac"), dir.path().join("without.flac"));
     let audio = stereo();
-    let level = CompressionLevel::default();
-    write_flac_file_as::<i16, _, _>(&with, &audio, WriteOptions::default(), level, true).unwrap();
-    write_flac_file_as::<i16, _, _>(&without, &audio, WriteOptions::default(), level, false).unwrap();
+    write_with(&with, &audio, &stored_as::<i16>().flac_md5(true)).unwrap();
+    write_with(&without, &audio, &stored_as::<i16>().flac_md5(false)).unwrap();
     let (with, without) = (std::fs::read(with).unwrap(), std::fs::read(without).unwrap());
     const SIGNATURE: std::ops::Range<usize> = 26..42;
     assert_ne!(with[SIGNATURE], [0; 16]);
@@ -89,7 +92,7 @@ fn thread_limit_replaces_the_default() {
 /// Large enough for the mapped write on tmpfs, which has its own conversion path.
 #[cfg(target_os = "linux")]
 #[test]
-fn write_as_on_tmpfs_matches_converting_first() {
+fn encoding_on_tmpfs_matches_converting_first() {
     let Ok(dir) = tempfile::tempdir_in("/dev/shm") else {
         return;
     };
@@ -99,8 +102,8 @@ fn write_as_on_tmpfs_matches_converting_first() {
     let audio = AudioSamples::new_multi_channel(data, sample_rate!(44100)).unwrap();
     let direct = dir.path().join("direct.wav");
     let converted = dir.path().join("converted.wav");
-    write_as::<i16, _, _>(&direct, &audio, WriteOptions::default()).unwrap();
-    write_with_options(&converted, &audio.to_format::<i16>(), WriteOptions::default()).unwrap();
+    write_with(&direct, &audio, &stored_as::<i16>()).unwrap();
+    write_with(&converted, &audio.to_format::<i16>(), &WriteOptions::default()).unwrap();
     audio_samples_io::set_thread_limit(None);
     assert!(std::fs::read(&direct).unwrap() == std::fs::read(&converted).unwrap());
 }

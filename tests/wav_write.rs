@@ -9,7 +9,6 @@
 ///   1. this crate → hound: files written here are read back by hound, a dev-dependency,
 ///      and checked for exact values.
 ///   2. this crate → this crate: roundtrip with exact value comparison.
-#[cfg(feature = "wav")]
 mod wav_write {
     use std::io::Cursor;
     use std::path::Path;
@@ -17,7 +16,7 @@ mod wav_write {
     use audio_samples::traits::StandardSample;
     use audio_samples::{AudioSamples, I24, nzu, sample_rate};
     use audio_samples_io::traits::{AudioFile, AudioFileRead};
-    use audio_samples_io::{OpenOptions, WavFile, write};
+    use audio_samples_io::{WavFile, write};
     use hound::{SampleFormat, WavReader};
 
     fn temp_path(name: &str) -> std::path::PathBuf {
@@ -35,7 +34,7 @@ mod wav_write {
     }
 
     fn open(path: &Path) -> WavFile<'static> {
-        <WavFile as AudioFile>::open_with_options(path, OpenOptions::default()).expect("failed to open the test file")
+        <WavFile as AudioFile>::open(path).expect("failed to open the test file")
     }
 
     fn interleaved<T: StandardSample + 'static>(wav: &WavFile<'_>) -> Vec<T> {
@@ -173,7 +172,7 @@ mod wav_write {
         let audio = mono(&[1i16, 2, 3, 4], 44100);
         let mut buffer = Vec::new();
         let cursor = Cursor::new(&mut buffer);
-        audio_samples_io::write_with(cursor, &audio, audio_samples_io::FileType::WAV).expect("write_with failed");
+        audio_samples_io::write_to(cursor, &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write_with failed");
 
         assert!(buffer.len() > 44, "file too small");
         assert_eq!(&buffer[0..4], b"RIFF");
@@ -185,7 +184,7 @@ mod wav_write {
         let original = mono(&[100i16, -200, 300, -400], 22050);
         let mut buffer = Vec::new();
         let cursor = Cursor::new(&mut buffer);
-        audio_samples_io::write_with(cursor, &original, audio_samples_io::FileType::WAV).expect("write_with failed");
+        audio_samples_io::write_to(cursor, &original, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write_with failed");
 
         let path = temp_path("cursor_readback");
         std::fs::write(&path, &buffer).expect("write to temp file failed");

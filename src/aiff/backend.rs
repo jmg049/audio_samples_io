@@ -9,64 +9,81 @@ use crate::aiff::{AiffFile, StreamedAiffFile, StreamedAiffWriter, write_aiff};
 use crate::error::Result;
 use crate::registry::{Backend, Source};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
-use crate::traits::{AudioFile, AudioFileRead};
-use crate::types::{OpenOptions, ValidatedSampleType, WriteOptions};
+use crate::traits::AudioFileRead;
+use crate::options::{Encoding, ReadOptions, WriteOptions, encoding_for, with_encoding};
+use crate::registry::read_stream_range;
 use crate::WriteSeek;
 
 /// The AIFF backend.
 pub(crate) struct AiffBackend;
 
+/// A streamed reader over the file behind `src`.
+pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedAiffFile<BufReader<File>>> {
+    StreamedAiffFile::new_with_path(BufReader::new(src.file), src.path.to_path_buf())
+}
+
 /// The parsed file behind `src`.
 fn parse(src: Source<'_>) -> Result<AiffFile<'static>> {
-    AiffFile::from_file(src.file, src.path.to_path_buf(), OpenOptions::default())
+    AiffFile::from_file(src.file, src.path.to_path_buf())
 }
 
 impl Backend for AiffBackend {
-    fn info(src: Source<'_>) -> Result<crate::AudioInfo> {
+    fn info(src: Source<'_>, _opts: &ReadOptions) -> Result<crate::AudioInfo> {
         parse(src)?.audio_info()
     }
 
-    fn native_type(src: Source<'_>) -> Result<ValidatedSampleType> {
-        Ok(parse(src)?.sample_type())
-    }
-
-    fn read<T>(src: Source<'_>) -> Result<AudioSamples<'static, T>>
+    fn read<T>(src: Source<'_>, opts: &ReadOptions) -> Result<AudioSamples<'static, T>>
     where
         T: StandardSample + 'static,
     {
+        if let Some((start, end)) = opts.range() {
+            return read_stream_range(&mut open_buffered(src)?, start, end);
+        }
         let aiff_file = parse(src)?;
         let samples = aiff_file.read::<T>()?;
         Ok(samples.into_owned())
     }
 
-    fn open_file(src: Source<'_>) -> Result<Box<dyn AudioFile>> {
-        Ok(Box::new(parse(src)?))
+    fn open_stream(src: Source<'_>, _opts: &ReadOptions) -> Result<StreamedAudioReader<BufReader<File>>> {
+        Ok(StreamedAudioReader::Aiff(open_buffered(src)?))
     }
 
-    fn open_stream(src: Source<'_>) -> Result<StreamedAudioReader<BufReader<File>>> {
-        let reader = BufReader::new(src.file);
-        Ok(StreamedAudioReader::Aiff(StreamedAiffFile::new_with_path(
-            reader,
-            src.path.to_path_buf(),
-        )?))
+    fn open_reader<R>(reader: R, _opts: &ReadOptions) -> Result<StreamedAudioReader<R>>
+    where
+        R: crate::ReadSeek,
+    {
+        Ok(StreamedAudioReader::Aiff(StreamedAiffFile::new(reader)?))
     }
 
-    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: WriteOptions) -> Result<()>
+    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: &WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
     {
-        write_aiff(BufWriter::with_capacity(opts.write_buf_capacity, file), audio)
+        Self::write_to(BufWriter::with_capacity(opts.get_buffer_bytes(), file), audio, opts)
     }
 
-    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, _opts: WriteOptions) -> Result<()>
+    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, opts: &WriteOptions) -> Result<()>
     where
         T: StandardSample + 'static,
         W: Write,
     {
-        write_aiff(writer, audio)
+        let encoding = encoding_for::<T>(opts)?;
+        if encoding == Encoding::of(crate::validated_sample_type_of::<T>()?) {
+            return write_aiff(writer, audio);
+        }
+        // The AIFF writer stores the audio's own type: convert first.
+        with_encoding!(encoding, U => {
+            use audio_samples::AudioTypeConversion;
+            write_aiff(writer, &audio.to_format::<U>())
+        })
     }
 
-    fn create_stream<T, W>(writer: W, channels: u16, sample_rate: u32) -> Result<StreamedAudioWriter<W>>
+    fn create_stream<T, W>(
+        writer: W,
+        channels: u16,
+        sample_rate: u32,
+        opts: &WriteOptions,
+    ) -> Result<StreamedAudioWriter<W>>
     where
         T: StandardSample + 'static,
         W: WriteSeek,
@@ -75,7 +92,7 @@ impl Backend for AiffBackend {
             writer,
             channels,
             sample_rate,
-            crate::validated_sample_type_of::<T>()?,
+            encoding_for::<T>(opts)?.sample_type(),
         )?))
     }
 

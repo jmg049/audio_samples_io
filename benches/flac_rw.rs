@@ -1,4 +1,3 @@
-#![cfg(feature = "flac")]
 
 use std::{fs, hint::black_box, io::Cursor, num::NonZeroU32, path::PathBuf, sync::Arc, time::Duration};
 
@@ -9,7 +8,6 @@ use audio_samples::{
 use audio_samples_io::{
     flac::{CompressionLevel, FlacFile, write_flac},
     traits::{AudioFile, AudioFileRead},
-    types::OpenOptions,
 };
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use ndarray::Array2;
@@ -111,7 +109,7 @@ fn bench_audio_samples_io_read<T>(
     let bench_id = BenchmarkId::new(format!("audio-{}", T::LABEL), case_label.to_string());
     let path = scenario.path.clone();
     // Read once first, so a failing case is skipped instead of timed.
-    if let Err(e) = FlacFile::open_with_options(&path, OpenOptions::default()).and_then(|f| f.read::<T>().map(drop)) {
+    if let Err(e) = <FlacFile as AudioFile>::open(&path).and_then(|f| f.read::<T>().map(drop)) {
         eprintln!("cannot read {}: {e}; skipping {case_label}", path.display());
         return;
     }
@@ -119,7 +117,7 @@ fn bench_audio_samples_io_read<T>(
     group.throughput(Throughput::Bytes(scenario.bytes));
     group.bench_function(bench_id, move |b| {
         b.iter_batched(
-            || FlacFile::open_with_options(&path, OpenOptions::default()),
+            || <FlacFile as AudioFile>::open(&path),
             |flac_file| {
                 if let Ok(file) = flac_file {
                     let _ = black_box(file.read::<T>());

@@ -1,6 +1,5 @@
-//! `open_streamed_any` and `StreamedAudioReader`: one streamed reader for WAV, FLAC and AIFF.
+//! `open_stream` and `StreamedAudioReader`: one streamed reader for WAV, FLAC and AIFF.
 
-#![cfg(all(feature = "wav", feature = "flac", feature = "aiff"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -11,7 +10,7 @@
 
 use audio_samples::{AudioSamples, nzu, sample_rate};
 use audio_samples_io::traits::AudioReader;
-use audio_samples_io::{FileType, Format, StreamedAudioReader, open_streamed_any, read, write};
+use audio_samples_io::{Format, StreamedAudioReader, open_stream, read, write};
 
 fn stereo_i16(frames: usize) -> AudioSamples<'static, i16> {
     let left: Vec<i16> = (0..frames).map(|i| ((i * 37) % 2000) as i16 - 1000).collect();
@@ -40,7 +39,7 @@ fn every_format_reads_the_same_samples_as_a_whole_file_read() {
         write(&path, &audio).expect("write");
         let expected = read::<_, i16>(&path).expect("read").to_interleaved_vec().into_vec();
 
-        let mut stream = open_streamed_any(&path).expect("open");
+        let mut stream = open_stream(&path).expect("open");
         assert_eq!(stream.info().format, format);
         assert_eq!(stream.info().frames, Some(3001));
         assert_eq!(stream.info().channels.get(), 2);
@@ -62,7 +61,7 @@ fn every_format_reads_the_same_samples_as_a_whole_file_read() {
 fn reader_variants_wrap_in_memory_sources() {
     let audio = stereo_i16(500);
     let mut bytes = Vec::new();
-    audio_samples_io::write_with(&mut bytes, &audio, FileType::WAV).expect("write");
+    audio_samples_io::write_to(&mut bytes, &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write");
     let wav = audio_samples_io::wav::StreamedWavFile::new(std::io::Cursor::new(bytes)).expect("open");
     let mut stream = StreamedAudioReader::Wav(wav);
     assert_eq!(read_all(&mut stream, 100), audio.to_interleaved_vec().into_vec());
@@ -70,6 +69,6 @@ fn reader_variants_wrap_in_memory_sources() {
 
 #[test]
 fn unknown_extension_is_refused() {
-    let err = open_streamed_any("file.xyz").expect_err("not a format");
+    let err = open_stream("file.xyz").expect_err("not a format");
     assert!(err.to_string().to_lowercase().contains("unsupported"), "{err}");
 }

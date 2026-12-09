@@ -1,4 +1,3 @@
-#![cfg(all(feature = "wav", feature = "flac"))]
 //! Whole-file reads and writes: overwriting, and transfers large enough to use several threads.
 #![allow(
     clippy::unwrap_used,
@@ -12,7 +11,7 @@ use std::path::PathBuf;
 
 use audio_samples::{AudioSamples, I24, nzu, sample_rate};
 use audio_samples_io::{
-    AudioWriter, create_streamed,
+    AudioWriter, create_stream,
     flac::{CompressionLevel, write_flac},
     read, write,
 };
@@ -61,7 +60,7 @@ fn streaming_over_a_longer_file_leaves_exactly_the_new_file() {
     let long = AudioSamples::new_multi_channel(noise(2, 100_000), sample_rate!(44100)).unwrap();
     write(&path, &long).unwrap();
     let chunk = AudioSamples::<i16>::zeros_mono(nzu!(1000), sample_rate!(44100));
-    let mut writer = create_streamed::<_, i16>(&path, 1, 44100).unwrap();
+    let mut writer = create_stream::<_, i16>(&path, audio_samples::channels!(1), sample_rate!(44100)).unwrap();
     writer.write(&chunk).unwrap();
     writer.finish().unwrap();
     let back = read::<_, i16>(&path).unwrap();
@@ -347,7 +346,7 @@ fn stream_reader_with_a_first_read_longer_than_the_buffer() {
 /// the build's scratch directory, which is on a disk rather than tmpfs, where a mapping takes over.
 #[test]
 fn large_planar_writes_pack_on_threads() {
-    use audio_samples_io::{WriteOptions, write_as};
+    use audio_samples_io::{Encoding, WriteOptions, write_with};
 
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("planar_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -361,7 +360,7 @@ fn large_planar_writes_pack_on_threads() {
     assert_eq!(read::<_, i16>(&same).unwrap().to_interleaved_vec(), expected);
 
     let wide = dir.join("wide.wav");
-    write_as::<i32, _, _>(&wide, &planar, WriteOptions::default()).unwrap();
+    write_with(&wide, &planar, &WriteOptions::new().encoding(Encoding::Pcm32)).unwrap();
     let back = read::<_, i32>(&wide).unwrap().to_interleaved_vec();
     let widened: Vec<i32> = expected.iter().map(|&s| i32::from(s) << 16).collect();
     assert_eq!(back, widened);

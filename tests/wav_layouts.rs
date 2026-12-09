@@ -1,4 +1,3 @@
-#![cfg(feature = "wav")]
 //! Every layout of every sample type writes the same interleaved little-endian bytes.
 #![allow(
     clippy::unwrap_used,
@@ -11,7 +10,7 @@
 use std::io::Cursor;
 
 use audio_samples::{AudioData, AudioSamples, I24, sample_rate, traits::StandardSample};
-use audio_samples_io::{create_streamed_writer, traits::AudioWriter, types::FileType, write_with};
+use audio_samples_io::{Format, WriteOptions, create_stream_to, traits::AudioWriter, write_to};
 use ndarray::{Array1, Array2, ShapeBuilder, s};
 
 /// A value for channel `c`, frame `f` that differs across channels, frames and bytes.
@@ -54,14 +53,16 @@ fn check_layouts<T: StandardSample + 'static>(make: impl Fn(i64) -> T) {
 
         let bulk = |audio: AudioSamples<'_, T>, what: &str| {
             let mut out = Vec::new();
-            write_with(Cursor::new(&mut out), &audio, FileType::WAV).expect("write");
+            write_to(Cursor::new(&mut out), &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write");
             assert!(
                 data_chunk(&out) == expected.as_slice(),
                 "bulk {what}, {channels} channels"
             );
 
             let mut out = Vec::new();
-            let mut w = create_streamed_writer::<_, T>(Cursor::new(&mut out), channels as u16, 44100).expect("write");
+            let channels = std::num::NonZeroU32::new(channels as u32).expect("channels");
+            let opts = WriteOptions::new().format(Format::Wav);
+            let mut w = create_stream_to::<_, T>(Cursor::new(&mut out), channels, sr, &opts).expect("create");
             w.write(&audio).expect("write");
             w.finish().expect("finish");
             assert!(
@@ -103,7 +104,7 @@ fn large_payload_stays_at_the_plain_offset() {
     let values = Array2::from_shape_fn((2, frames), |(c, f)| (value(c, f) >> 8) as i16);
     let audio = AudioSamples::new_multi_channel(values.clone(), sample_rate!(44100)).unwrap();
     let mut out = Vec::new();
-    write_with(Cursor::new(&mut out), &audio, FileType::WAV).unwrap();
+    write_to(Cursor::new(&mut out), &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
     assert_eq!(&out[36..40], b"data");
     assert!(data_chunk(&out) == expected_data(&values).as_slice());
 }

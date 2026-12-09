@@ -1791,7 +1791,7 @@ mod tests {
         let mono: Vec<i16> = (0..1000).map(|i| (i * 31 % 2000 - 1000) as i16).collect();
         let audio = AudioSamples::new_mono(ndarray::Array1::from_vec(mono.clone()), sample_rate!(8000)).expect("mono");
         let mut bytes = Vec::new();
-        crate::write_with(&mut bytes, &audio, crate::types::FileType::WAV).expect("write");
+        crate::write_to(&mut bytes, &audio, &crate::WriteOptions::new().format(crate::Format::Wav)).expect("write");
         for multi in [false, true] {
             let mut s = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect("new");
             let mut buf = if multi {

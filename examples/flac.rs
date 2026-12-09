@@ -1,7 +1,5 @@
-#[cfg(feature = "flac")]
 use audio_samples_io::error::Result;
 
-#[cfg(feature = "flac")]
 pub fn main() -> Result<()> {
     use std::time::Duration;
 
@@ -38,9 +36,3 @@ pub fn main() -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "flac"))]
-pub fn main() {
-    use std::process::exit;
-    eprintln!("FLAC feature not enabled");
-    exit(1);
-}

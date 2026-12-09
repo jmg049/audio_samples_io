@@ -1,6 +1,5 @@
 //! Streamed readers over sources that return fewer bytes than asked, are interrupted, or fail.
 
-#![cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,7 +11,6 @@
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::num::{NonZeroU32, NonZeroUsize};
 
-#[cfg(any(feature = "wav", feature = "aiff"))]
 use audio_samples::traits::ConvertFrom;
 use audio_samples::{AudioSamples, I24, nzu, sample_rate, traits::StandardSample};
 
@@ -66,10 +64,8 @@ impl Seek for Short {
 }
 
 /// `Short` without `Seek`.
-#[cfg(any(feature = "wav", feature = "aiff"))]
 struct Forward(Short);
 
-#[cfg(any(feature = "wav", feature = "aiff"))]
 impl Read for Forward {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read(buf)
@@ -142,10 +138,8 @@ macro_rules! read_all {
     }};
 }
 
-#[cfg(any(feature = "wav", feature = "aiff"))]
 const CHUNKS: [usize; 5] = [1, 255, 256, 1024, 20_000];
 
-#[cfg(feature = "wav")]
 mod wav {
     use super::*;
     use audio_samples_io::wav::StreamedWavFile;
@@ -189,7 +183,8 @@ mod wav {
             std::fs::write(&path, encode::<f32>("wav", channels)).expect("write");
             let expected: Vec<f32> = values(channels).into_iter().map(f32::convert_from).collect();
             for chunk in CHUNKS {
-                let mut s = audio_samples_io::open_streamed(&path).expect("open");
+                let file = io::BufReader::new(std::fs::File::open(&path).expect("open"));
+                let mut s = audio_samples_io::StreamedWavFile::new(file).expect("parse");
                 assert!(read_all!(s, f32, channels, chunk) == expected, "chunk {chunk}");
             }
         }
@@ -344,7 +339,6 @@ mod wav {
     }
 }
 
-#[cfg(feature = "aiff")]
 mod aiff {
     use super::*;
     use audio_samples_io::aiff::StreamedAiffFile;
@@ -431,7 +425,6 @@ mod aiff {
     }
 }
 
-#[cfg(feature = "flac")]
 mod flac {
     use super::*;
     use audio_samples_io::flac::StreamedFlacFile;

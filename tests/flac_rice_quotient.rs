@@ -1,6 +1,5 @@
 //! A Rice quotient that ends at the last bit of the 64-bit read buffer.
 
-#![cfg(all(feature = "flac", feature = "wav"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

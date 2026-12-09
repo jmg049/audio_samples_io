@@ -2,7 +2,6 @@
 //! another full read all leave the buffer's samples where they were, in every format, and give
 //! the same samples as a whole-file read.
 
-#![cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -43,7 +42,7 @@ fn check(path: &Path, channels: usize) {
     audio_samples_io::write(path, &tone(channels)).expect("write");
     let whole: AudioSamples<'static, f32> = audio_samples_io::read(path).expect("read");
     let len = whole.samples_per_channel().get();
-    let mut stream = audio_samples_io::open_streamed_any(path).expect("open");
+    let mut stream = audio_samples_io::open_stream(path).expect("open");
     let rate = stream.info().sample_rate;
     let mut buffer = if channels == 1 {
         AudioSamples::<f32>::zeros_mono(BLOCK, rate)
@@ -92,19 +91,16 @@ fn run(extension: &str) {
     }
 }
 
-#[cfg(feature = "wav")]
 #[test]
 fn wav_reads_keep_the_buffer_memory() {
     run("wav");
 }
 
-#[cfg(feature = "flac")]
 #[test]
 fn flac_reads_keep_the_buffer_memory() {
     run("flac");
 }
 
-#[cfg(feature = "aiff")]
 #[test]
 fn aiff_reads_keep_the_buffer_memory() {
     run("aiff");

@@ -16,7 +16,7 @@ use crate::registry::{Backend, Source};
 
 use crate::types::ValidatedSampleType;
 use crate::wav::wav_file::WavEncoding;
-use crate::{Error, Result, BaseAudioInfo, FileType, Format};
+use crate::{Error, Result, BaseAudioInfo, Format};
 
 /// Arrays of at least this many bytes start at the page offset of the file they are read from.
 const PAGE_OFFSET_MATCH_MIN_BYTES: usize = 1024 * 1024;
@@ -314,11 +314,11 @@ pub enum NativeAudioArray {
 /// Returns `Some(Err(...))` for I/O errors encountered after the file was opened.
 ///
 /// The common `read(fp)` call (no type conversion) goes through this function, which opens
-/// the file once rather than also opening it in `peek_native_type`.
+/// the file once rather than once for the header and again for the samples.
 #[cfg(target_endian = "little")]
 pub fn read_pyarray_native(py: Python<'_>, path: &Path) -> Option<PyResult<NativeAudioArray>> {
     // Only WAV files are handled by the single-pass direct path.
-    if !matches!(FileType::from_path(path), FileType::WAV) {
+    if Format::from_path(path) != Some(Format::Wav) {
         return None;
     }
 
@@ -386,7 +386,6 @@ where
     #[cfg(not(target_endian = "little"))]
     let (format, src) = crate::registry::open(path);
 
-    #[cfg(feature = "flac")]
     if format == Some(Format::Flac)
         && let Ok(src) = &src
         && let Some(result) = read_flac_planar_pyarray::<T>(py, src)
@@ -409,7 +408,6 @@ where
 ///
 /// Returns `None` when this does not apply (STREAMINFO's sample count does not hold), letting the
 /// caller fall back to the Vec path with the same open file.
-#[cfg(feature = "flac")]
 fn read_flac_planar_pyarray<T>(py: Python<'_>, src: &Source<'_>) -> Option<PyResult<(Py<PyArray2<T>>, BaseAudioInfo)>>
 where
     T: StandardSample + Element + 'static,
@@ -559,7 +557,6 @@ mod tests {
 
     use super::*;
     use crate::traits::AudioFile;
-    use crate::types::OpenOptions;
     use crate::wav::WavFile;
 
     /// Fails the test when the embedded Python has no NumPy. Tests that call this are ignored by
@@ -673,7 +670,7 @@ mod tests {
                     std::thread::current().id()
                 ));
                 std::fs::write(&path, companded_wav(format, channels, &data)).expect("write the test file");
-                let wav = WavFile::open_with_options(&path, OpenOptions::default()).expect("open the test file");
+                let wav = WavFile::open(&path).expect("open the test file");
                 let expected = crate::traits::AudioFileRead::read::<i16>(&wav)
                     .expect("read the test file")
                     .to_interleaved_vec()
@@ -746,7 +743,6 @@ mod tests {
     }
 
     /// A stereo 16-bit AIFF file at a temporary path, with its interleaved samples.
-    #[cfg(feature = "aiff")]
     fn aiff_case(name: &str) -> (std::path::PathBuf, Vec<i16>) {
         use audio_samples::{AudioSamples, sample_rate};
         let frames = 100usize;
@@ -766,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "numpy", feature = "aiff"))]
+    #[cfg(feature = "numpy")]
     fn interleaved_reads_aiff() {
         let (path, expected) = aiff_case("interleaved");
         let (samples, info) = read_interleaved_with_info::<_, i16>(&path).expect("read");
@@ -779,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "numpy", feature = "aiff"))]
+    #[cfg(feature = "numpy")]
     #[ignore = "needs NumPy in the embedded Python; run ./numpy_tests.sh"]
     fn array_reads_aiff() {
         Python::initialize();
@@ -802,7 +798,6 @@ mod tests {
 
     /// A stereo 16-bit FLAC file at a temporary path with the extension `ext`, with its
     /// interleaved samples.
-    #[cfg(feature = "flac")]
     fn flac_case(name: &str, ext: &str) -> (std::path::PathBuf, Vec<i16>) {
         use audio_samples::{AudioSamples, sample_rate};
         let frames = 5000usize;
@@ -812,7 +807,7 @@ mod tests {
             .expect("shape the samples");
         let audio = AudioSamples::new_multi_channel(planar, sample_rate!(16_000)).expect("make the audio");
         let mut bytes = Vec::new();
-        crate::write_with(&mut bytes, &audio, FileType::FLAC).expect("encode");
+        crate::write_to(&mut bytes, &audio, &crate::WriteOptions::new().format(crate::Format::Flac)).expect("encode");
         let path = std::env::temp_dir().join(format!(
             "asio_py_{name}_{}_{:?}.{ext}",
             std::process::id(),
@@ -824,18 +819,18 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "numpy", feature = "flac"))]
+    #[cfg(feature = "numpy")]
     fn interleaved_reads_find_the_format_from_the_contents() {
         // FLAC samples under a `.wav` name: the format comes from the first bytes, as for `read`.
         let (path, expected) = flac_case("sniffed", "wav");
         let (samples, info) = read_interleaved_with_info::<_, i16>(&path).expect("read");
         assert_eq!(samples.into_vec(), expected);
-        assert_eq!(info.file_type, FileType::FLAC);
+        assert_eq!(info.file_type, crate::Format::Flac);
         std::fs::remove_file(&path).ok();
     }
 
     #[test]
-    #[cfg(all(feature = "numpy", feature = "flac"))]
+    #[cfg(feature = "numpy")]
     #[ignore = "needs NumPy in the embedded Python; run ./numpy_tests.sh"]
     fn array_reads_flac_whatever_the_extension() {
         Python::initialize();
@@ -847,7 +842,7 @@ mod tests {
                 let ro: PyReadonlyArray2<i16> = array.bind(py).readonly();
                 let nd = ro.as_array();
                 assert_eq!(nd.shape(), &[2, 5000], "{ext}");
-                assert_eq!(info.file_type, FileType::FLAC);
+                assert_eq!(info.file_type, crate::Format::Flac);
                 for f in 0..5000 {
                     for c in 0..2 {
                         assert_eq!(nd[[c, f]], expected[f * 2 + c], "{ext}");

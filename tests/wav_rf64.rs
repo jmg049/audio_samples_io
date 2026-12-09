@@ -3,7 +3,6 @@
 //! Files are hand-crafted so the fixtures stay tiny: the point is the header
 //! plumbing (form id, ds64 sizes, 0xFFFFFFFF placeholders), not large payloads.
 
-#![cfg(feature = "wav")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,8 +13,7 @@
 
 use std::io::Write;
 
-use audio_samples_io::types::FileType;
-use audio_samples_io::{info, open_streamed, peek_native_type, read};
+use audio_samples_io::{AudioReader, info, open_stream, read};
 
 /// Build an RF64/BW64 file holding mono 16-bit PCM `samples`.
 ///
@@ -86,9 +84,9 @@ fn rf64_full_read_round_trip() {
     let samples = test_samples();
     let path = write_tmp("aio_rf64_read.wav", &rf64_bytes(b"RF64", &samples, 48_000, false));
 
-    assert_eq!(FileType::detect(&path), FileType::WAV);
+    assert_eq!(info(&path).expect("info").format, audio_samples_io::Format::Wav);
     assert_eq!(
-        peek_native_type(&path).expect("peek"),
+        info(&path).expect("info").sample_type,
         audio_samples_io::ValidatedSampleType::I16
     );
 
@@ -139,12 +137,12 @@ fn rf64_streamed_reader_reports_and_reads_frames() {
     let samples = test_samples();
     let path = write_tmp("aio_rf64_streamed.wav", &rf64_bytes(b"RF64", &samples, 48_000, true));
 
-    let mut streamed = open_streamed(&path).expect("open_streamed");
-    assert_eq!(streamed.total_frames(), samples.len());
-    assert_eq!(streamed.num_channels(), 1);
+    let mut streamed = open_stream(&path).expect("open_stream");
+    assert_eq!(streamed.info().frames, Some(samples.len() as u64));
+    assert_eq!(streamed.info().channels.get(), 1);
 
     let mut buffer = AudioSamples::<i16>::zeros_mono(nzu!(480), sample_rate!(48000));
-    let frames = streamed.read_frames_into(&mut buffer, nzu!(480)).expect("read frames");
+    let frames = streamed.read_into(&mut buffer, nzu!(480)).expect("read frames");
     assert_eq!(frames, samples.len());
 
     std::fs::remove_file(&path).ok();

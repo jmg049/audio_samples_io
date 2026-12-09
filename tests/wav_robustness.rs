@@ -4,7 +4,6 @@
 //! Each test pins behaviour for a quirk that strict readers tend to reject — streaming size
 //! placeholders, ragged data chunks, companded/ADPCM encodings — and round-trips for the
 //! metadata, header-builder and sink write APIs.
-#![cfg(feature = "wav")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,7 +13,7 @@
 )]
 
 use audio_samples_io::traits::{AudioFile, AudioFileRead};
-use audio_samples_io::{OpenOptions, WavFile};
+use audio_samples_io::{WavFile};
 
 fn temp_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
@@ -86,7 +85,7 @@ fn fmt_chunk_raw(fmt_data: &[u8]) -> Vec<u8> {
 fn read_i16(bytes: &[u8], name: &str) -> Vec<i16> {
     let path = temp_path(name);
     std::fs::write(&path, bytes).expect("write temp wav");
-    let wav = <WavFile as AudioFile>::open_with_options(&path, OpenOptions::default()).expect("open the test file");
+    let wav = <WavFile as AudioFile>::open(&path).expect("open the test file");
     let audio = <WavFile as AudioFileRead>::read::<i16>(&wav).expect("read the test file");
     let out = audio.to_interleaved_vec().into_vec();
     std::fs::remove_file(&path).ok();
@@ -174,7 +173,7 @@ fn mulaw_metadata_reports_decoded_i16() {
 fn precomputed_size_and_header_match_written_file() {
     use audio_samples::{AudioSamples, nzu, sample_rate};
     use audio_samples_io::wav::{build_wav_header, wav_file_len};
-    use audio_samples_io::{ValidatedSampleType, types::FileType, write_with};
+    use audio_samples_io::{ValidatedSampleType, write_to};
 
     let sr = sample_rate!(44_100);
 
@@ -183,18 +182,18 @@ fn precomputed_size_and_header_match_written_file() {
 
     let mono_i16 = AudioSamples::<i16>::zeros_mono(nzu!(101), sr);
     let mut b = Vec::new();
-    write_with(std::io::Cursor::new(&mut b), &mono_i16, FileType::WAV).unwrap();
+    write_to(std::io::Cursor::new(&mut b), &mono_i16, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
     cases.push(("mono_i16", b, 1, ValidatedSampleType::I16, 101));
 
     let stereo_f32 = AudioSamples::<f32>::zeros_multi(audio_samples::channels!(2), nzu!(64), sr);
     let mut b = Vec::new();
-    write_with(std::io::Cursor::new(&mut b), &stereo_f32, FileType::WAV).unwrap();
+    write_to(std::io::Cursor::new(&mut b), &stereo_f32, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
     cases.push(("stereo_f32", b, 2, ValidatedSampleType::F32, 64));
 
     // f64 mono → extensible fmt chunk path.
     let mono_f64 = AudioSamples::<f64>::zeros_mono(nzu!(50), sr);
     let mut b = Vec::new();
-    write_with(std::io::Cursor::new(&mut b), &mono_f64, FileType::WAV).unwrap();
+    write_to(std::io::Cursor::new(&mut b), &mono_f64, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
     cases.push(("mono_f64_ext", b, 1, ValidatedSampleType::F64, 50));
 
     for (label, written, ch, st, frames) in cases {
@@ -219,7 +218,7 @@ fn metadata_round_trips() {
     use audio_samples_io::wav::chunks::ChunkID;
     use audio_samples_io::wav::list_info::InfoMetadata;
     use audio_samples_io::wav::{CuePoint, WavMetadata};
-    use audio_samples_io::write_with_metadata;
+    use audio_samples_io::{WriteOptions, write_with};
 
     let path = temp_path("metadata_roundtrip");
     let audio = AudioSamples::<i16>::zeros_mono(nzu!(64), sample_rate!(44_100));
@@ -251,9 +250,9 @@ fn metadata_round_trips() {
         ],
     };
 
-    write_with_metadata(&path, &audio, &meta).expect("write with metadata");
+    write_with(&path, &audio, &WriteOptions::new().wav_metadata(meta)).expect("write with metadata");
 
-    let wav = <WavFile as AudioFile>::open_with_options(&path, OpenOptions::default()).expect("reopen tagged file");
+    let wav = <WavFile as AudioFile>::open(&path).expect("reopen tagged file");
 
     // INFO tags survive the round-trip.
     let list = wav.list().expect("list parse").expect("LIST chunk present");

@@ -18,7 +18,6 @@
 //!
 //! `ASIO_FUZZ_SCALE` (default 1) multiplies the number of random mutations per seed;
 //! `ASIO_FUZZ_SEED` changes the seed.
-#![cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,10 +28,7 @@
 )]
 // The seed builders and parser cases are shared by format families that each feature gates; with
 // some formats off, some of them go unused.
-#![cfg_attr(
-    not(all(feature = "wav", feature = "flac", feature = "aiff", feature = "opus")),
-    allow(dead_code, unused_imports, unused_variables, unused_mut)
-)]
+#![cfg_attr(not(feature = "opus"), allow(dead_code, unused_imports, unused_variables, unused_mut))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
@@ -409,18 +405,14 @@ fn ds64_rf64(samples: &[u8], channels: u16) -> Vec<u8> {
     f
 }
 
-fn written<T: StandardSample + 'static>(
-    audio: &AudioSamples<'_, T>,
-    format: audio_samples_io::types::FileType,
-) -> Vec<u8> {
+fn written<T: StandardSample + 'static>(audio: &AudioSamples<'_, T>, format: audio_samples_io::Format) -> Vec<u8> {
     let mut out = Vec::new();
-    audio_samples_io::write_with(Cursor::new(&mut out), audio, format).unwrap();
+    audio_samples_io::write_to(Cursor::new(&mut out), audio, &audio_samples_io::WriteOptions::new().format(format)).unwrap();
     out
 }
 
-#[cfg(feature = "wav")]
 fn wav_seeds() -> Vec<Seed> {
-    use audio_samples_io::types::FileType;
+    use audio_samples_io::Format;
     let mut seeds = Vec::new();
     let mut push = |name: &str, bytes: Vec<u8>, header_len: usize| {
         seeds.push(Seed {
@@ -433,16 +425,16 @@ fn wav_seeds() -> Vec<Seed> {
     let a1 = audio_i16(1, 200, 8000);
     let a2 = audio_i16(2, 120, 22050);
     let a3 = audio_i16(3, 40, 48000);
-    push("wav i16 mono", written(&a1, FileType::WAV), 64);
-    push("wav u8 stereo", written(&a2.to_format::<u8>(), FileType::WAV), 64);
+    push("wav i16 mono", written(&a1, Format::Wav), 64);
+    push("wav u8 stereo", written(&a2.to_format::<u8>(), Format::Wav), 64);
     push(
         "wav i24 3ch extensible",
-        written(&a3.to_format::<I24>(), FileType::WAV),
+        written(&a3.to_format::<I24>(), Format::Wav),
         96,
     );
-    push("wav i32 stereo", written(&a2.to_format::<i32>(), FileType::WAV), 64);
-    push("wav f32 stereo", written(&a2.to_format::<f32>(), FileType::WAV), 80);
-    push("wav f64 mono", written(&a1.to_format::<f64>(), FileType::WAV), 80);
+    push("wav i32 stereo", written(&a2.to_format::<i32>(), Format::Wav), 64);
+    push("wav f32 stereo", written(&a2.to_format::<f32>(), Format::Wav), 80);
+    push("wav f64 mono", written(&a1.to_format::<f64>(), Format::Wav), 80);
 
     let meta = audio_samples_io::wav::WavMetadata {
         info: Some(audio_samples_io::wav::InfoMetadata {
@@ -460,7 +452,8 @@ fn wav_seeds() -> Vec<Seed> {
         }],
     };
     let mut with_meta = Vec::new();
-    audio_samples_io::write_with_metadata_to(Cursor::new(&mut with_meta), &audio_i16(1, 60, 8000), &meta).unwrap();
+    let opts = audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav).wav_metadata(meta);
+    audio_samples_io::write_to(Cursor::new(&mut with_meta), &audio_i16(1, 60, 8000), &opts).unwrap();
     let hl = with_meta.len();
     push("wav with LIST and cue", with_meta, hl.min(512));
 
@@ -526,7 +519,6 @@ fn wav_seeds() -> Vec<Seed> {
     seeds
 }
 
-#[cfg(feature = "flac")]
 fn flac_seeds() -> Vec<Seed> {
     use audio_samples_io::flac::{CompressionLevel, write_flac};
     let mut seeds = Vec::new();
@@ -629,9 +621,8 @@ fn flac_seeds() -> Vec<Seed> {
     seeds
 }
 
-#[cfg(feature = "aiff")]
 fn aiff_seeds() -> Vec<Seed> {
-    use audio_samples_io::types::FileType;
+    use audio_samples_io::Format;
     let mut seeds = Vec::new();
     let mut push = |name: &str, bytes: Vec<u8>| {
         seeds.push(Seed {
@@ -643,12 +634,12 @@ fn aiff_seeds() -> Vec<Seed> {
     };
     let a1 = audio_i16(1, 150, 8000);
     let a2 = audio_i16(2, 100, 44100);
-    push("aiff i16 mono", written(&a1, FileType::AIFF));
-    push("aiff i24 stereo", written(&a2.to_format::<I24>(), FileType::AIFF));
-    push("aiff i32 stereo", written(&a2.to_format::<i32>(), FileType::AIFF));
-    push("aiff u8 mono", written(&a1.to_format::<u8>(), FileType::AIFF));
-    push("aifc f32 stereo", written(&a2.to_format::<f32>(), FileType::AIFF));
-    push("aifc f64 mono", written(&a1.to_format::<f64>(), FileType::AIFF));
+    push("aiff i16 mono", written(&a1, Format::Aiff));
+    push("aiff i24 stereo", written(&a2.to_format::<I24>(), Format::Aiff));
+    push("aiff i32 stereo", written(&a2.to_format::<i32>(), Format::Aiff));
+    push("aiff u8 mono", written(&a1.to_format::<u8>(), Format::Aiff));
+    push("aifc f32 stereo", written(&a2.to_format::<f32>(), Format::Aiff));
+    push("aifc f64 mono", written(&a1.to_format::<f64>(), Format::Aiff));
     // AIFF-C with other compression codes: the 16-bit file with `sowt`, `ulaw`, `alaw`.
     if let Some(base) = seeds
         .iter()
@@ -869,12 +860,6 @@ where
 }
 
 fn whole_file_reads(case: &str, path: &Path, rng: &mut Rng) {
-    guard(case, "detect", || {
-        let _ = audio_samples_io::types::FileType::detect(path);
-    });
-    guard(case, "peek_native_type", || {
-        let _ = audio_samples_io::peek_native_type(path);
-    });
     guard(case, "info", || {
         let _ = audio_samples_io::info(path).map(|i| format!("{i:?}"));
     });
@@ -898,25 +883,19 @@ fn whole_file_reads(case: &str, path: &Path, rng: &mut Rng) {
             let _ = audio_samples_io::read::<_, u8>(path);
         }),
     }
-    guard(case, "open", || {
-        if let Ok(f) = audio_samples_io::open(path) {
-            let _ = f.len();
-        }
-    });
-    guard(case, "open_streamed_any", || {
-        if let Ok(mut s) = audio_samples_io::open_streamed_any(path) {
+    guard(case, "open_stream", || {
+        if let Ok(mut s) = audio_samples_io::open_stream(path) {
             let len = std::fs::metadata(path).map_or(0, |m| m.len() as usize);
             drive(&mut s, case, len, rng);
         }
     });
 }
 
-#[cfg(feature = "wav")]
 fn wav_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
     use audio_samples_io::traits::{AudioFile, AudioFileRead};
     use audio_samples_io::wav::StreamedWavFile;
     guard(case, "WavFile", || {
-        let Ok(f) = audio_samples_io::WavFile::open_with_options(path, audio_samples_io::OpenOptions::default()) else {
+        let Ok(f) = audio_samples_io::WavFile::open(path) else {
             return;
         };
         let fmt = f.fmt_chunk();
@@ -987,19 +966,18 @@ fn wav_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
             drive(&mut s, case, bytes.len(), rng);
         }
     });
-    guard(case, "open_streamed_reader", || {
-        if let Ok(mut s) = audio_samples_io::open_streamed_reader(Cursor::new(bytes)) {
+    guard(case, "open_stream_from", || {
+        if let Ok(mut s) = audio_samples_io::open_stream_from(Cursor::new(bytes), &audio_samples_io::ReadOptions::default()) {
             drive(&mut s, case, bytes.len(), rng);
         }
     });
 }
 
-#[cfg(feature = "flac")]
 fn flac_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
     use audio_samples_io::flac::{FlacFile, StreamedFlacFile};
     use audio_samples_io::traits::{AudioFile, AudioFileRead};
     guard(case, "FlacFile", || {
-        let Ok(f) = FlacFile::open_with_options(path, audio_samples_io::OpenOptions::default()) else {
+        let Ok(f) = FlacFile::open(path) else {
             return;
         };
         let _ = f.stream_info().sample_type();
@@ -1027,13 +1005,12 @@ fn flac_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
     });
 }
 
-#[cfg(feature = "aiff")]
 fn aiff_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
     use audio_samples_io::AiffFile;
     use audio_samples_io::aiff::StreamedAiffFile;
     use audio_samples_io::traits::{AudioFile, AudioFileRead};
     guard(case, "AiffFile", || {
-        let Ok(f) = AiffFile::open_with_options(path, audio_samples_io::OpenOptions::default()) else {
+        let Ok(f) = AiffFile::open(path) else {
             return;
         };
         let _ = (f.len(), f.num_frames());
@@ -1106,11 +1083,8 @@ fn progress() -> &'static Mutex<(u64, Instant)> {
 
 fn all_seeds() -> Vec<(Seed, Specific)> {
     let mut seeds: Vec<(Seed, Specific)> = Vec::new();
-    #[cfg(feature = "wav")]
     seeds.extend(wav_seeds().into_iter().map(|s| (s, wav_specific as Specific)));
-    #[cfg(feature = "flac")]
     seeds.extend(flac_seeds().into_iter().map(|s| (s, flac_specific as Specific)));
-    #[cfg(feature = "aiff")]
     seeds.extend(aiff_seeds().into_iter().map(|s| (s, aiff_specific as Specific)));
     #[cfg(feature = "opus")]
     seeds.extend(opus_seeds().into_iter().map(|s| (s, opus_specific as Specific)));
@@ -1166,7 +1140,6 @@ fn i32s(rng: &mut Rng, n: usize, bits: u32) -> Vec<i32> {
         .collect()
 }
 
-#[cfg(feature = "wav")]
 fn wav_parsers(rng: &mut Rng, case: &str) {
     use audio_samples_io::wav::fmt::FmtChunk;
     use audio_samples_io::wav::{BextChunk, CueChunk, Ds64, FactChunk, ListChunk, SmplChunk, adpcm};
@@ -1254,7 +1227,6 @@ fn wav_parsers(rng: &mut Rng, case: &str) {
     });
 }
 
-#[cfg(feature = "flac")]
 fn flac_parsers(rng: &mut Rng, case: &str, flac_seed: &[u8]) {
     use audio_samples_io::flac::frame::decode_frame;
     use audio_samples_io::flac::lpc;
@@ -1434,7 +1406,6 @@ fn flac_parsers(rng: &mut Rng, case: &str, flac_seed: &[u8]) {
     });
 }
 
-#[cfg(feature = "aiff")]
 fn aiff_parsers(rng: &mut Rng, case: &str) {
     let mut b = [0u8; 10];
     for x in &mut b {
@@ -1448,17 +1419,13 @@ fn aiff_parsers(rng: &mut Rng, case: &str) {
 
 fn parser_fuzz() {
     let mut rng = Rng::new(base_seed() ^ 0xABCD);
-    #[cfg(feature = "flac")]
     let flac_seed = flac_seeds().into_iter().next().map(|s| s.bytes).unwrap_or_default();
     for i in 0..(20_000 * scale()) {
         let case = format!("parsers {i}");
         *lock(progress()) = (u64::MAX - i as u64, Instant::now());
         MAX_ALLOC.store(0, Ordering::Relaxed);
-        #[cfg(feature = "wav")]
         wav_parsers(&mut rng, &case);
-        #[cfg(feature = "flac")]
         flac_parsers(&mut rng, &case, &flac_seed);
-        #[cfg(feature = "aiff")]
         aiff_parsers(&mut rng, &case);
         if MAX_ALLOC.load(Ordering::Relaxed) > ALLOC_LIMIT {
             *lock(current_label()) = case;
@@ -1476,15 +1443,12 @@ fn parser_fuzz() {
 // ---------------------------------------------------------------------------------------------
 
 fn writer_fuzz() {
-    use audio_samples_io::types::FileType;
+    use audio_samples_io::Format;
     let mut rng = Rng::new(base_seed() ^ 0x7777);
     let formats = [
-        #[cfg(feature = "wav")]
-        FileType::WAV,
-        #[cfg(feature = "flac")]
-        FileType::FLAC,
-        #[cfg(feature = "aiff")]
-        FileType::AIFF,
+        Format::Wav,
+        Format::Flac,
+        Format::Aiff,
     ];
     for i in 0..(300 * scale()) {
         let case = format!("writers {i}");
@@ -1523,16 +1487,16 @@ fn writer_fuzz() {
         };
         for &format in &formats {
             guard(&case, &format!("write {format:?} i32"), || {
-                let _ = audio_samples_io::write_with(Cursor::new(Vec::new()), &audio, format);
+                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio, &audio_samples_io::WriteOptions::new().format(format));
             });
             guard(&case, &format!("write {format:?} i16"), || {
-                let _ = audio_samples_io::write_with(Cursor::new(Vec::new()), &audio.to_format::<i16>(), format);
+                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio.to_format::<i16>(), &audio_samples_io::WriteOptions::new().format(format));
             });
             guard(&case, &format!("write {format:?} f32"), || {
-                let _ = audio_samples_io::write_with(Cursor::new(Vec::new()), &audio.to_format::<f32>(), format);
+                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio.to_format::<f32>(), &audio_samples_io::WriteOptions::new().format(format));
             });
             guard(&case, &format!("write {format:?} I24"), || {
-                let _ = audio_samples_io::write_with(Cursor::new(Vec::new()), &audio.to_format::<I24>(), format);
+                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio.to_format::<I24>(), &audio_samples_io::WriteOptions::new().format(format));
             });
         }
         #[cfg(feature = "opus")]
@@ -1540,14 +1504,12 @@ fn writer_fuzz() {
             let bitrate = [0u32, 1, 500, 64_000, u32::MAX][rng.below(5)];
             let _ = audio_samples_io::write_opus(Cursor::new(Vec::new()), &audio.to_format::<f32>(), bitrate);
         });
-        #[cfg(feature = "wav")]
         guard(&case, "write wav options", || {
-            let opts = audio_samples_io::types::WriteOptions {
-                write_buf_capacity: [0, 1, 3, 4096][rng.below(4)],
-            };
+            let opts = audio_samples_io::WriteOptions::new().buffer_bytes([0, 1, 3, 4096][rng.below(4)]);
             let dir = std::env::temp_dir().join(format!("asio_hostile_{}.wav", std::process::id()));
-            let _ = audio_samples_io::write_with_options(&dir, &audio, opts);
-            let _ = audio_samples_io::write_as::<u8, _, _>(&dir, &audio, opts);
+            let _ = audio_samples_io::write_with(&dir, &audio, &opts);
+            let _ = audio_samples_io::write_with(&dir, &audio, &opts.clone().encoding(audio_samples_io::Encoding::Pcm8));
+            let _ = audio_samples_io::write_with(&dir, &audio, &opts.encoding(audio_samples_io::Encoding::Pcm24));
             let _ = std::fs::remove_file(&dir);
         });
         lock(findings()).cases += 1;
@@ -1612,7 +1574,6 @@ fn readers_survive_hostile_input() {
 /// header names only after checking it lies inside the output and after the range before. Frames
 /// whose numbers point past the end of the stream are decoded in sequence instead, which ignores
 /// the numbers, and give the same samples as the file before they were changed.
-#[cfg(feature = "flac")]
 #[test]
 fn parallel_flac_decode_ignores_frame_numbers_outside_the_stream() {
     use audio_samples_io::flac::crc::{Crc8, Crc16};
@@ -1677,7 +1638,6 @@ fn parallel_flac_decode_ignores_frame_numbers_outside_the_stream() {
 }
 
 /// A FLAC UTF-8 coded number and the bytes it takes.
-#[cfg(feature = "flac")]
 fn utf8_number(b: &[u8]) -> (u64, usize) {
     let len = b[0].leading_ones().max(1) as usize;
     let first = if len == 1 {
@@ -1690,7 +1650,6 @@ fn utf8_number(b: &[u8]) -> (u64, usize) {
 }
 
 /// `value` as a FLAC UTF-8 coded number.
-#[cfg(feature = "flac")]
 fn utf8_encode(value: u64) -> Vec<u8> {
     if value < 0x80 {
         return vec![value as u8];

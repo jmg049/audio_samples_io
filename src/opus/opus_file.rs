@@ -12,7 +12,6 @@ use super::{OpusReadOptions, decode_planar, file_info, open_decoder, opus_error,
 use crate::{
     error::{Error, Result},
     traits::{AudioFile, AudioFileRead},
-    types::OpenOptions,
 };
 
 /// What an Ogg Opus file's headers say beyond the common [`BaseAudioInfo`](crate::BaseAudioInfo).
@@ -106,7 +105,7 @@ impl OpusFile {
 }
 
 impl AudioFile for OpusFile {
-    fn open_with_options<P: AsRef<Path>>(fp: P, _options: OpenOptions) -> Result<Self> {
+    fn open<P: AsRef<Path>>(fp: P) -> Result<Self> {
         Self::open_with_read_options(fp, OpusReadOptions::default())
     }
 
@@ -185,7 +184,7 @@ pub(crate) fn base_info(channels: u16, frames: usize, sample_rate: u32) -> crate
         block_align,
         frames * usize::from(channels),
         frames_duration(frames, sample_rate),
-        crate::types::FileType::Opus,
+        crate::Format::Ogg,
         crate::types::ValidatedSampleType::F32.into(),
     )
 }

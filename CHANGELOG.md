@@ -41,14 +41,44 @@ The WAV and AIFF stream writers no longer print a warning in debug builds when d
 
 `.ogg` and `.oga` paths are written as Ogg Opus. They were refused.
 
+The 0.5 functions and options: one function per task, each with a `_with` form that takes options and, where it makes sense, a form for sources and destinations other than paths.
+
+| 0.4 | 0.5 |
+|---|---|
+| `write_with(writer, &audio, FileType)` | `write_to(writer, &audio, &WriteOptions::new().format(Format::..))` (the name `write_with` now takes a path and options) |
+| `write_with_writer_options(writer, &audio, FileType, opts)` | `write_to(writer, &audio, &opts.format(..))` |
+| `write_with_options(path, &audio, opts)` | `write_with(path, &audio, &opts)` |
+| `write_as::<U, _, _>(path, &audio, opts)` | `write_with(path, &audio, &opts.encoding(Encoding::..))` |
+| `write_flac_file_as::<U, _, _>(path, &audio, opts, level, md5)` | `write_with(path, &audio, &opts.encoding(..).flac_level(n).flac_md5(md5))` |
+| `write_with_metadata(path, &audio, &meta)`, `write_with_metadata_to` | `write_with` / `write_to` with `WriteOptions::wav_metadata(meta)` |
+| `WriteOptions { write_buf_capacity: n }` | `WriteOptions::new().buffer_bytes(n)`; `WriteOptions` is a builder |
+| `peek_native_type(path)` | `info(path)?.sample_type` |
+| `open(path)` (a `Box<dyn AudioFile>`) | `read`, `info` or `open_stream` |
+| `open_streamed`, `open_streamed_flac`, `open_streamed_opus`, `open_streamed_any` | `open_stream(path)` (any format, a `StreamedAudioReader`) |
+| `open_streamed_opus_with_options(path, OpusReadOptions { sample_rate })` | `open_stream_with(path, &ReadOptions::new().opus_rate(hz))` |
+| `open_streamed_reader`, `open_streamed_flac_reader`, `open_streamed_opus_reader(_with_options)` | `open_stream_from(reader, &ReadOptions)`, or the format's own `new` |
+| `create_streamed::<_, T>(path, channels: u16, rate: u32)` | `create_stream::<_, T>(path, channels: NonZeroU32, rate: NonZeroU32)` |
+| `create_streamed_with_options` | `create_stream_with(path, channels, rate, &opts)` |
+| `create_streamed_with(writer, channels, rate, FileType)` | `create_stream_to(writer, channels, rate, &WriteOptions::new().format(..))` |
+| `create_streamed_flac`, `create_streamed_aiff`, `create_streamed_opus` (and their `_writer` forms), `create_streamed_writer` | `create_stream` / `create_stream_to`, or the format's own writer type |
+| `create_streamed_sink` | `wav::WavSink::new` |
+| `opus::OpusReadOptions` | `ReadOptions::opus_rate` |
+| features `wav`, `flac`, `aiff` | removed; the three formats are always built |
+| `default = ["wav"]`, `full` with `colored` | `default = ["opus"]`; `full = ["opus", "flac-parallel"]` |
+
+FLAC compression: `WriteOptions::flac_level` defaults to level 0, as `CompressionLevel::default()` and every 0.4 write did.
+
 ### Added
-- `Format`, the container (`Wav`, `W64`, `Aiff`, `Caf`, `Au`, `Flac`, `Ogg`, `Mp3`, `Mp4`, `Adts`, `Matroska`, `WavPack`, `Sphere`, `Raw`), with `Format::detect` (from a file's first bytes), `from_extension`, `from_path`, `extension`, `name` and `FromStr` with a real error (`ParseFormatError`). `Codec` (`Pcm`, `Float`, `ALaw`, `MuLaw`, `ImaAdpcm`, `MsAdpcm`, `Flac`, `Opus`, `Vorbis`, `Mp3`, `Aac`, `Alac`, `WavPack`) with `name`, `is_lossless` and `FromStr`. Both are `#[non_exhaustive]`; formats named here that this build does not read give `Error::Unsupported` naming them. `FileType::to_format` and `From<Format> for FileType` convert.
+- `Format`, the container (`Wav`, `W64`, `Aiff`, `Caf`, `Au`, `Flac`, `Ogg`, `Mp3`, `Mp4`, `Adts`, `Matroska`, `WavPack`, `Sphere`, `Raw`), with `Format::detect` (from a file's first bytes), `from_extension`, `from_path`, `extension`, `name` and `FromStr` with a real error (`ParseFormatError`). `Codec` (`Pcm`, `Float`, `ALaw`, `MuLaw`, `ImaAdpcm`, `MsAdpcm`, `Flac`, `Opus`, `Vorbis`, `Mp3`, `Aac`, `Alac`, `WavPack`) with `name`, `is_lossless` and `FromStr`. Both are `#[non_exhaustive]`; formats named here that this build does not read give `Error::Unsupported` naming them.
 - `AudioInfo`: format, codec, sample rate, channels, channel layout, frames, sample type, bits per sample, bit rate and per-format `FormatDetails` (`WavDetails`, `FlacDetails`, `AiffDetails`, `OpusDetails`). Returned by `info` and by every reader's `AudioReader::info`, which agree.
 - `ChannelLayout`, a WAVE channel mask: the mask of a `WAVE_FORMAT_EXTENSIBLE` file, the default layouts the FLAC format and the WAVE specification define for 1 to 8 channels, and mono or stereo for AIFF and Opus.
 - `AudioReader`, implemented by `StreamedWavFile`, `StreamedFlacFile`, `StreamedAiffFile`, `StreamedOpusFile` and `StreamedAudioReader`; `AudioWriter`, implemented by `StreamedWavWriter`, `WavSink`, `StreamedFlacWriter`, `StreamedAiffWriter`, `StreamedOpusWriter` and `StreamedAudioWriter`.
 - `Error::malformed`, `unsupported`, `invalid_input` and `format`.
+- `read_with`, `read_from`, `info_with`, `write_with` (path and options), `write_to`, `open_stream`, `open_stream_with`, `open_stream_from`, `create_stream`, `create_stream_with` and `create_stream_to`: every format through one set of functions.
+- `ReadOptions`: `frames(range)` reads part of a file, giving the same samples as the same slice of a full read and decoding only what it needs (WAV reads the byte range directly; FLAC, AIFF and Opus seek, then decode); `format` reads a file as a named format whatever its bytes or name say; `opus_rate`.
+- `WriteOptions`: `format`, `codec`, `encoding` (`Encoding::Pcm8` to `Float64`, converted block by block), `bitrate` (`Bitrate::Constant`, `Average` or `Quality`, one shape for every lossy codec; Opus maps quality 0 to 1 onto 16 to 160 kb/s per channel), `flac_level`, `flac_md5`, `wav_metadata` and `buffer_bytes`.
+- `read_from` and `open_stream_from` find the format of any `Read + Seek` source from its first bytes.
 - Ogg Opus (`.opus`) through the `ruopus` codec, behind the new `opus` feature. `read`, `write`, `info`, `open`, `peek_native_type`, `write_with`, `open_streamed_any`, `open_streamed_dyn`, `create_streamed` and `create_streamed_with` handle Opus. The new `opus` module has `OpusFile` (whole-file reads), `write_opus`, `StreamedOpusFile` (streamed reads with seeking) and `StreamedOpusWriter` (streamed writes to any `Write`, no `Seek` needed). `open_streamed_opus`, `open_streamed_opus_reader`, `create_streamed_opus` and `create_streamed_opus_writer` make them. `StreamedAudioReader` and `StreamedAudioWriter` have `Opus` variants. Opus files convert to the requested sample type. Writing takes mono or stereo audio at 8, 12, 16, 24 or 48 kHz, coded at that rate with no resampling (`opus::OPUS_INPUT_RATES`), through `write`, `write_opus`, `StreamedOpusWriter` and the `create_streamed*` functions. Any other rate is an error that names the accepted rates and says to resample first. Reads use the rate in the file header when it is 8, 12, 16, 24 or 48 kHz, so a file written at 16 kHz reads back at 16 kHz with exactly the frames written. A header with any other rate (other encoders often record 44.1 kHz, or 0 for unknown) reads at 48 kHz, the rate Opus defines. `opus::OpusReadOptions` picks the decode rate instead, through `OpusFile::open_with_read_options` and `from_bytes_with_options`, `StreamedOpusFile::with_options`, `open_streamed_opus_with_options` and `open_streamed_opus_reader_with_options`. `info`, lengths, and the streamed reader's `sample_rate`, positions and seeks all use the decode rate; `OpusFile::sample_rate` and `StreamedOpusFile::sample_rate` report it, and `OpusFileInfo::input_sample_rate` gives the rate in the header. `StreamedOpusWriter::flush` flushes the writer; flushing does not change the file.
-- `FileType::Opus`. `FileType::detect` and `from_magic_bytes` tell an Ogg Opus file from other Ogg files by its `OpusHead` packet, and `FileType::MAGIC_LEN` is now 36 bytes so that the packet is included.
 - AIFF: `StreamedAiffWriter` writes an AIFF file (AIFF-C for floats) a block of frames at a time and fills in the header on `finalize`. `create_streamed_aiff` and `create_streamed_aiff_writer` make one, and `create_streamed` and `create_streamed_with` write AIFF through the new `StreamedAudioWriter::Aiff` variant. Its output is byte for byte the same as `write_aiff`.
 - WAV: the streamed writers can write LIST/INFO tags and cue points. `StreamedWavWriter::set_metadata` takes a `WavMetadata` at any point before `finalize`. `WavSink::with_metadata` takes one when the sink is made, and needs a known frame count. Both write the metadata after the audio and count it in the RIFF size, and their output is byte for byte the same as `write_with_metadata_to`. `WavMetadata` and `InfoMetadata` implement `PartialEq` and `Eq`.
 

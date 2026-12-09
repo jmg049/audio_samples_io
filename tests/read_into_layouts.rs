@@ -2,7 +2,6 @@
 //! file in every reader, keeps its layout, and a buffer whose channel count or sample rate
 //! differs from the file's is an error that leaves the buffer and the stream unchanged.
 
-#![cfg(any(feature = "wav", feature = "flac", feature = "aiff"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -69,13 +68,12 @@ fn rejects_mismatched_buffers<S: AudioReader>(stream: &mut S) {
     assert!(stereo.to_interleaved_vec().iter().all(|&x| x == 0.0));
 }
 
-#[cfg(feature = "wav")]
 #[test]
 fn wav_streams_mono_into_one_channel_multi_buffer() {
     let dir = dir();
     let (path, reference) = mono_file(dir.path(), "mono.wav");
 
-    let mut seekable = audio_samples_io::open_streamed(&path).expect("open");
+    let mut seekable = audio_samples_io::open_stream(&path).expect("open");
     rejects_mismatched_buffers(&mut seekable);
     assert_eq!(stream_through_multi(&mut seekable), reference);
 
@@ -85,18 +83,16 @@ fn wav_streams_mono_into_one_channel_multi_buffer() {
     assert_eq!(stream_through_multi(&mut forward), reference);
 }
 
-#[cfg(feature = "flac")]
 #[test]
 fn flac_streams_mono_into_one_channel_multi_buffer() {
     let dir = dir();
     let (path, reference) = mono_file(dir.path(), "mono.flac");
 
-    let mut stream = audio_samples_io::open_streamed_flac(&path).expect("open");
+    let mut stream = audio_samples_io::open_stream(&path).expect("open");
     rejects_mismatched_buffers(&mut stream);
     assert_eq!(stream_through_multi(&mut stream), reference);
 }
 
-#[cfg(feature = "aiff")]
 #[test]
 fn aiff_streams_mono_into_one_channel_multi_buffer() {
     use audio_samples_io::aiff::StreamedAiffFile;
@@ -134,7 +130,6 @@ where
     assert!(file.read_into(&mut other_rate).is_err());
 }
 
-#[cfg(feature = "wav")]
 #[test]
 fn wav_read_into_one_channel_multi_buffer() {
     let dir = dir();
@@ -143,7 +138,6 @@ fn wav_read_into_one_channel_multi_buffer() {
     whole_file_read_into(&file, &reference);
 }
 
-#[cfg(feature = "flac")]
 #[test]
 fn flac_read_into_one_channel_multi_buffer() {
     let dir = dir();
@@ -152,7 +146,6 @@ fn flac_read_into_one_channel_multi_buffer() {
     whole_file_read_into(&file, &reference);
 }
 
-#[cfg(feature = "aiff")]
 #[test]
 fn aiff_read_into_one_channel_multi_buffer() {
     let dir = dir();
@@ -162,14 +155,13 @@ fn aiff_read_into_one_channel_multi_buffer() {
 }
 
 /// A stereo file read into a mono buffer was laid out as one long channel; it is an error.
-#[cfg(feature = "wav")]
 #[test]
 fn stereo_file_into_mono_buffer_is_an_error() {
     let dir = dir();
     let path = dir.path().join("stereo.wav");
     let stereo = AudioSamples::<f32>::zeros_multi(channels!(2), nzu!(2048), sample_rate!(22050));
     audio_samples_io::write(&path, &stereo).expect("write");
-    let mut stream = audio_samples_io::open_streamed(&path).expect("open");
+    let mut stream = audio_samples_io::open_stream(&path).expect("open");
     let mut mono = AudioSamples::<f32>::zeros_mono(BLOCK, sample_rate!(22050));
     assert!(stream.read_into(&mut mono, BLOCK).is_err());
     assert_eq!(mono.samples_per_channel(), BLOCK);

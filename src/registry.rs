@@ -12,10 +12,16 @@
 //! the open file and those bytes to the backend, which parses its header from them.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use audio_samples::{AudioSamples, traits::StandardSample};
+
+use crate::error::Result;
 use crate::format::Format;
+use crate::options::{ReadOptions, WriteOptions};
+use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
+use crate::AudioInfo;
 
 /// Bytes read from the start of a file before its format is known: enough for the format
 /// signature and for nearly every WAV, AIFF or FLAC header, which then needs no second read.
@@ -62,17 +68,12 @@ impl<'p> Source<'p> {
     }
 
     /// The file's length in bytes.
-    #[cfg_attr(
-        not(any(feature = "wav", feature = "flac", feature = "opus")),
-        allow(dead_code)
-    )]
     pub(crate) fn len(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())
     }
 
     /// A reader over the file that serves its first bytes from memory and reads the rest with
     /// positioned reads, so it never moves the file's own position.
-    #[cfg_attr(not(feature = "flac"), allow(dead_code))]
     pub(crate) fn reader(&self, len: u64) -> PrefixedReader<'_> {
         PrefixedReader::new(&self.file, self.head(), len)
     }
@@ -195,84 +196,171 @@ impl Seek for PrefixedReader<'_> {
 /// What every format implements to be read and written through the top-level functions.
 ///
 /// The methods are generic and called through [`dispatch!`], never through a trait object, so
-/// each call compiles to a direct call of the format's code. A method that a format cannot do
-/// returns an error from its implementation.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
+/// each call compiles to a direct call of the format's code. Options are resolved once, before
+/// any sample is touched; a setting a format has no use for is ignored.
 pub(crate) trait Backend {
     /// The file's format information, from its header.
-    fn info(src: Source<'_>) -> crate::Result<crate::AudioInfo>;
+    fn info(src: Source<'_>, opts: &ReadOptions) -> Result<AudioInfo>;
 
-    /// The sample type reads produce without conversion, with as little reading as possible.
-    fn native_type(src: Source<'_>) -> crate::Result<crate::ValidatedSampleType>;
-
-    /// The whole file as samples of type `T`.
-    fn read<T>(src: Source<'_>) -> crate::Result<audio_samples::AudioSamples<'static, T>>
+    /// The file, or the frame range `opts` names, as samples of type `T`.
+    fn read<T>(src: Source<'_>, opts: &ReadOptions) -> Result<AudioSamples<'static, T>>
     where
-        T: audio_samples::traits::StandardSample + 'static;
-
-    /// The file as a whole-file trait object.
-    fn open_file(src: Source<'_>) -> crate::Result<Box<dyn crate::AudioFile>>;
+        T: StandardSample + 'static;
 
     /// A streamed reader over the file, buffered as the format reads best.
-    fn open_stream(src: Source<'_>) -> crate::Result<crate::StreamedAudioReader<io::BufReader<File>>>;
+    fn open_stream(src: Source<'_>, opts: &ReadOptions) -> Result<StreamedAudioReader<BufReader<File>>>;
+
+    /// A streamed reader over any source positioned at the start of the format's data.
+    fn open_reader<R>(reader: R, opts: &ReadOptions) -> Result<StreamedAudioReader<R>>
+    where
+        R: crate::ReadSeek;
 
     /// Write `audio` as a whole file into `file`, opened for overwriting.
-    fn write_file<T>(
-        file: &mut File,
-        audio: &audio_samples::AudioSamples<'_, T>,
-        opts: crate::WriteOptions,
-    ) -> crate::Result<()>
+    fn write_file<T>(file: &mut File, audio: &AudioSamples<'_, T>, opts: &WriteOptions) -> Result<()>
     where
-        T: audio_samples::traits::StandardSample + 'static;
-
-    /// Write `audio` as a whole file of samples of type `U` into `file`. Formats that store
-    /// another type convert block by block; the rest convert a copy first.
-    fn write_file_as<T, U>(
-        file: &mut File,
-        audio: &audio_samples::AudioSamples<'_, T>,
-        opts: crate::WriteOptions,
-    ) -> crate::Result<()>
-    where
-        T: audio_samples::traits::StandardSample
-            + audio_samples::ConvertTo<U>
-            + audio_samples::ConvertFrom<U>
-            + Sync
-            + 'static,
-        U: audio_samples::traits::StandardSample + 'static,
-    {
-        use audio_samples::AudioTypeConversion;
-        Self::write_file(file, &audio.to_format::<U>(), opts)
-    }
+        T: StandardSample + 'static;
 
     /// Write `audio` as a whole file to any destination.
-    fn write_to<T, W>(
-        writer: W,
-        audio: &audio_samples::AudioSamples<'_, T>,
-        opts: crate::WriteOptions,
-    ) -> crate::Result<()>
+    fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, opts: &WriteOptions) -> Result<()>
     where
-        T: audio_samples::traits::StandardSample + 'static,
+        T: StandardSample + 'static,
         W: io::Write;
 
-    /// A streamed writer to `writer` for audio of `channels` channels at `sample_rate` Hz, in the
-    /// sample type `T` where the format can store it.
+    /// A streamed writer to `writer` for audio of `channels` channels at `sample_rate` Hz, storing
+    /// the encoding in `opts`, or `T`.
     fn create_stream<T, W>(
         writer: W,
         channels: u16,
         sample_rate: u32,
-    ) -> crate::Result<crate::StreamedAudioWriter<W>>
+        opts: &WriteOptions,
+    ) -> Result<StreamedAudioWriter<W>>
     where
-        T: audio_samples::traits::StandardSample + 'static,
+        T: StandardSample + 'static,
         W: crate::WriteSeek;
 
     /// The whole file as interleaved samples of type `T` with its format information, for the
     /// NumPy path.
     #[cfg(feature = "numpy")]
-    fn read_interleaved<T>(
-        src: Source<'_>,
-    ) -> crate::Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
+    fn read_interleaved<T>(src: Source<'_>) -> Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
     where
-        T: audio_samples::traits::StandardSample + 'static;
+        T: StandardSample + 'static;
+}
+
+/// The frames `start..end` of a stream (`end` clamped to its length, `None` for its end) as one
+/// buffer. A range of known length is read with one call into a buffer of that length, so the
+/// samples are decoded straight into the result.
+pub(crate) fn read_stream_range<R, T>(
+    reader: &mut R,
+    start: u64,
+    end: Option<u64>,
+) -> Result<AudioSamples<'static, T>>
+where
+    R: crate::AudioReader,
+    T: StandardSample + 'static,
+{
+    let info = reader.info();
+    let (channels, rate) = (info.channels, info.sample_rate);
+    let end = match (end, info.frames) {
+        (Some(e), Some(total)) => Some(e.min(total)),
+        (e, total) => e.or(total),
+    };
+    if end.is_some_and(|e| start >= e) {
+        return Err(crate::Error::invalid_input(format!(
+            "frames {start}..{} hold no frame of this file",
+            end.unwrap_or_default()
+        )));
+    }
+    if start > 0 {
+        reader.seek(start)?;
+    }
+    const CHUNK: usize = 1 << 16;
+    let wanted = end.map(|e| usize::try_from(e - start).unwrap_or(usize::MAX));
+    let first = wanted.unwrap_or(CHUNK).max(1);
+    let first = std::num::NonZeroUsize::new(first).unwrap_or(std::num::NonZeroUsize::MIN);
+    let mut buffer = new_buffer::<T>(channels, first, rate);
+    let got = reader.read_into(&mut buffer, first)?;
+    if got == 0 {
+        return Err(crate::Error::invalid_input(format!("frame {start} is at or past the end")));
+    }
+    if wanted == Some(got) {
+        return Ok(buffer);
+    }
+    // The reader stopped early, or the length is unknown: gather the rest, channel by channel.
+    let chans = channels.get() as usize;
+    let mut planar: Vec<Vec<T>> = vec![Vec::new(); chans];
+    append_planar(&buffer, &mut planar);
+    let mut remaining = wanted.map(|w| w - got);
+    let chunk = std::num::NonZeroUsize::new(CHUNK).unwrap_or(std::num::NonZeroUsize::MIN);
+    while remaining != Some(0) {
+        let ask = remaining.map_or(chunk, |r| {
+            std::num::NonZeroUsize::new(r.min(CHUNK)).unwrap_or(std::num::NonZeroUsize::MIN)
+        });
+        let n = reader.read_into(&mut buffer, ask)?;
+        if n == 0 {
+            break;
+        }
+        append_planar(&buffer, &mut planar);
+        remaining = remaining.map(|r| r.saturating_sub(n));
+    }
+    let frames = planar.first().map_or(0, Vec::len);
+    if chans == 1 {
+        let samples = planar.into_iter().next().unwrap_or_default();
+        Ok(AudioSamples::new_mono(ndarray::Array1::from_vec(samples), rate)?)
+    } else {
+        let flat: Vec<T> = planar.into_iter().flatten().collect();
+        let array = ndarray::Array2::from_shape_vec((chans, frames), flat)
+            .map_err(|e| crate::Error::malformed(None, format!("buffer shape: {e}")))?;
+        Ok(AudioSamples::new_multi_channel(array, rate)?)
+    }
+}
+
+/// A buffer of `frames` frames: mono for one channel, as whole-file reads give.
+fn new_buffer<T: StandardSample>(
+    channels: std::num::NonZeroU32,
+    frames: std::num::NonZeroUsize,
+    rate: std::num::NonZeroU32,
+) -> AudioSamples<'static, T> {
+    if channels.get() == 1 {
+        AudioSamples::zeros_mono(frames, rate)
+    } else {
+        AudioSamples::zeros_multi(channels, frames, rate)
+    }
+}
+
+/// Appends each channel of `buffer` to its vector in `planar`.
+fn append_planar<T: StandardSample>(buffer: &AudioSamples<'_, T>, planar: &mut [Vec<T>]) {
+    match buffer.data() {
+        audio_samples::AudioData::Mono(m) => {
+            if let Some(out) = planar.first_mut() {
+                out.extend(m.as_view().iter().copied());
+            }
+        },
+        audio_samples::AudioData::Multi(m) => {
+            for (out, row) in planar.iter_mut().zip(m.as_view().rows()) {
+                out.extend(row.iter().copied());
+            }
+        },
+    }
+}
+
+/// The first bytes of `reader`, which is then put back where it was, and the format they show.
+pub(crate) fn sniff_reader<R: crate::ReadSeek>(reader: &mut R) -> io::Result<Option<Format>> {
+    let start = reader.stream_position()?;
+    let mut head = [0u8; Format::MAGIC_LEN];
+    let mut filled = 0;
+    while let Some(rest) = head.get_mut(filled..) {
+        if rest.is_empty() {
+            break;
+        }
+        match reader.read(rest) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+            Err(e) => return Err(e),
+        }
+    }
+    reader.seek(SeekFrom::Start(start))?;
+    Ok(Format::detect(head.get(..filled).unwrap_or_default()))
 }
 
 /// `dispatch!(format, B => body)` runs `body` with `B` naming the backend type of `format`, an
@@ -286,21 +374,31 @@ pub(crate) trait Backend {
 macro_rules! dispatch {
     ($format:expr, $B:ident => $body:expr $(,)?) => {
         $crate::registry::dispatch!(@arms ($format) ($B) ($body)
-            ["wav", Wav, $crate::wav::backend::WavBackend]
-            ["flac", Flac, $crate::flac::backend::FlacBackend]
-            ["aiff", Aiff, $crate::aiff::backend::AiffBackend]
-            ["opus", Ogg, $crate::opus::backend::OpusBackend]
+            // Own code, always built.
+            builtin [Wav => $crate::wav::backend::WavBackend]
+            builtin [Flac => $crate::flac::backend::FlacBackend]
+            builtin [Aiff => $crate::aiff::backend::AiffBackend]
+            // Codec crates, each behind its feature.
+            feature ["opus", Ogg => $crate::opus::backend::OpusBackend]
         )
     };
     (@arms ($format:expr) ($B:ident) ($body:expr)
-        $([$feature:literal, $variant:ident, $backend:path])*) => {
+        $(builtin [$bvariant:ident => $bbackend:path])*
+        $(feature [$feature:literal, $variant:ident => $backend:path])*) => {
         match $format {
+            $(
+                Some($crate::format::Format::$bvariant) => {
+                    #[allow(dead_code)]
+                    type $B = $bbackend;
+                    // Errors from inside the backend name its format.
+                    ($body).map_err(|e: $crate::error::Error| e.in_format($crate::format::Format::$bvariant))
+                },
+            )*
             $(
                 #[cfg(feature = $feature)]
                 Some($crate::format::Format::$variant) => {
                     #[allow(dead_code)]
                     type $B = $backend;
-                    // Errors from inside the backend name its format.
                     ($body).map_err(|e: $crate::error::Error| e.in_format($crate::format::Format::$variant))
                 },
                 #[cfg(not(feature = $feature))]

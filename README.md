@@ -37,15 +37,20 @@ audio_samples
 | [`audio_samples_streaming`](https://crates.io/crates/audio_samples_streaming) | Chunk-based streaming, real-time device I/O, async pipelines | You need real-time audio processing or streaming pipelines |
 | [`audio_samples_ml`](https://crates.io/crates/audio_samples_ml) | Speech-to-text (STT) and text-to-speech (TTS) integrations | You want to integrate transcription or synthesis into your audio pipeline |
 
-## NOTE: Still under development
+## Formats
 
-Currently supports `.wav` (including RF64/BW64 64-bit variants for files over 4 GiB), `.flac`, and `.aiff`/AIFF-C files. With the `opus` feature it also reads and writes Ogg Opus (`.opus`) files, through the pure-Rust [`ruopus`](https://crates.io/crates/ruopus) codec. Read paths detect the container from the file's magic bytes, falling back to the extension.
+Every format is read and written through the same functions. Reading finds the format from the file's first bytes, falling back to the extension; writing takes it from the extension or from `WriteOptions::format`.
 
-Writing Opus takes mono or stereo audio at 8, 12, 16, 24 or 48 kHz, coded at that rate with no resampling. Audio at any other rate, such as 44.1 kHz, is an error, not resampled: resample it first. Reading gives back the rate the file was written at, with exactly the frames written: the file header records that rate, and `info`, whole-file reads and streamed reads all use it. When the header records a rate Opus cannot decode to, such as the 44.1 kHz that other encoders often write, the file reads at 48 kHz, the rate Opus defines. `opus::OpusReadOptions` picks the decode rate instead (8, 12, 16, 24 or 48 kHz), through `OpusFile::open_with_read_options`, `open_streamed_opus_with_options` and `open_streamed_opus_reader_with_options`. The header's rate stays available as `OpusFileInfo::input_sample_rate`.
+| Format | Extensions | Read | Write | Feature |
+|---|---|---|---|---|
+| WAV (RIFF, RF64, BW64) | `.wav` | 8- to 32-bit PCM, 32- and 64-bit float, A-law, mu-law, IMA and Microsoft ADPCM; tags and cue points | 8- to 32-bit PCM, 32- and 64-bit float; tags and cue points | always |
+| FLAC | `.flac` | 1 to 32 bits, up to 8 channels, seeking | 16 or 24 bits, levels 0 to 8, MD5 | always |
+| AIFF, AIFF-C | `.aiff`, `.aif`, `.aifc` | Big- and little-endian PCM, 32- and 64-bit float | PCM and float | always |
+| Ogg Opus | `.opus`, `.ogg` | Any channel count, at the rate it was written at | Mono or stereo at 8, 12, 16, 24 or 48 kHz, any bit rate | `opus` (default) |
 
-Planned:
+Opus is coded through the pure-Rust [`ruopus`](https://crates.io/crates/ruopus) codec. Writing Opus takes audio at 8, 12, 16, 24 or 48 kHz, coded at that rate; audio at any other rate, such as 44.1 kHz, is an error, not resampled. Reading gives back the rate the file was written at, with exactly the frames written; `ReadOptions::opus_rate` picks another decode rate.
 
-- mp3
+MP3, Ogg Vorbis and AAC/ALAC in MP4 come next, each read and written, through the sibling codec crates `rump3`, `ruvorbis` and `ruaac`.
 
 ## Quick start
 
@@ -55,24 +60,40 @@ Install via:
 cargo add audio_samples_io
 ```
 
-```rust
+```rust,no_run
 use std::time::Duration;
 
-use audio_samples_io::error::Result;
 use audio_samples::{AudioSamples, sample_rate, sine_wave};
+use audio_samples_io::{Encoding, ReadOptions, WriteOptions};
 
-pub fn main() -> Result<()> {
-    // create and write a basic signal and read it back
-    let sine_wave: AudioSamples<f32> =
-        sine_wave::<f32>(440.0, Duration::from_secs_f64(10.0), sample_rate!(44100), 1.0)?;
-    audio_samples_io::write("./sine_wave.wav", &sine_wave)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Write a tone, then read it back.
+    let tone = sine_wave::<f32>(440.0, Duration::from_secs(10), sample_rate!(44100), 0.5)?;
+    audio_samples_io::write("tone.wav", &tone)?;
+    let back: AudioSamples<'static, f32> = audio_samples_io::read("tone.wav")?;
 
-    let read_sine_wave: AudioSamples<f32> = audio_samples_io::read("./sine_wave.wav")?;
-    println!("{:#}", read_sine_wave);
-    println!("Duration: {:.1}s", read_sine_wave.duration_seconds());
+    // What a file holds, without decoding it.
+    let info = audio_samples_io::info("tone.wav")?;
+    println!("{info}");
+
+    // Two seconds from the one-second mark, as librosa's offset and duration would give.
+    let clip: AudioSamples<'static, f32> =
+        audio_samples_io::read_with("tone.wav", &ReadOptions::new().frames(44_100..132_300))?;
+
+    // A 16-bit FLAC file of the float audio.
+    audio_samples_io::write_with("tone.flac", &back, &WriteOptions::new().encoding(Encoding::Pcm16))?;
+    println!("{} frames in the clip", clip.samples_per_channel());
     Ok(())
 }
 ```
+
+| Task | Functions |
+|---|---|
+| Read a whole file, or part of it | `read`, `read_with` (`ReadOptions`), `read_from` (any `Read + Seek`) |
+| Write a whole file | `write`, `write_with` (`WriteOptions`), `write_to` (any `Write`) |
+| Inspect a file | `info`, `info_with` |
+| Stream from a file or source | `open_stream`, `open_stream_with`, `open_stream_from` (an `AudioReader`) |
+| Stream to a file or destination | `create_stream`, `create_stream_with`, `create_stream_to` (an `AudioWriter`) |
 
 ## Benchmarks
 
@@ -81,18 +102,14 @@ Checkout the [wav benchmark summary](./benches/wav_benchmark_summary.md) doc for
 To run the benchmarks (Criterion) reading and writing.
 
 ```bash
-cargo bench --bench wav_rw --features "wav"
+cargo bench --bench wav_rw
+cargo bench --bench flac_rw
 ```
 
-```bash
-cargo bench --bench flac_rw --features "flac"
-```
-
-Streamed reads of WAV, AIFF and FLAC, from a path and from memory, at several chunk sizes. Add the `opus` feature to include Ogg Opus:
+Streamed reads of WAV, AIFF, FLAC and Ogg Opus, from a path and from memory, at several chunk sizes:
 
 ```bash
-cargo bench --bench streamed_read --features full
-cargo bench --bench streamed_read --features full,opus
+cargo bench --bench streamed_read
 ```
 
 I have included a small benchmark reported binary for collating benchmarks to a markdown file

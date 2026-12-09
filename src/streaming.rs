@@ -1,14 +1,14 @@
 //! One streaming reader type and one streaming writer type for every format.
 //!
 //! [`StreamedAudioReader`] reads a WAV, FLAC, AIFF or Ogg Opus stream, and
-//! [`open_streamed_any`](crate::open_streamed_any) opens one from a path, finding the format
-//! from the file's first bytes. It implements [`AudioReader`](crate::AudioReader), so it can
-//! both seek and decode samples with [`read_into`](crate::AudioReader::read_into).
+//! [`open_stream`](crate::open_stream) opens one from a path, finding the format from the file's
+//! first bytes. It implements [`AudioReader`](crate::AudioReader), so it can both seek and decode
+//! samples with [`read_into`](crate::AudioReader::read_into).
 //!
 //! [`StreamedAudioWriter`] writes a file frame block by frame block, in WAV, FLAC, AIFF or Ogg
 //! Opus, so code that streams audio out does not depend on the format.
-//! [`create_streamed`](crate::create_streamed) chooses the format from the file extension and
-//! [`create_streamed_with`](crate::create_streamed_with) takes it explicitly. It implements
+//! [`create_stream`](crate::create_stream) chooses the format from the file extension and
+//! [`create_stream_with`](crate::create_stream_with) takes it from the options. It implements
 //! [`AudioWriter`](crate::AudioWriter): each call to [`write`](crate::AudioWriter::write) encodes
 //! one block, and [`finish`](crate::AudioWriter::finish) completes the file.
 //!
@@ -20,13 +20,11 @@ use std::num::NonZeroUsize;
 
 use audio_samples::{AudioSamples, traits::StandardSample};
 
-use crate::{ReadSeek, error::Result};
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
-use crate::WriteSeek;
+use crate::{ReadSeek, WriteSeek, error::Result};
 
 /// A streaming audio reader that works the same for every format.
 ///
-/// Returned by [`open_streamed_any`](crate::open_streamed_any). It implements
+/// Returned by [`open_stream`](crate::open_stream). It implements
 /// [`AudioReader`](crate::AudioReader), forwarding every call to the wrapped reader, so one code
 /// path reads any format:
 ///
@@ -34,7 +32,7 @@ use crate::WriteSeek;
 /// use audio_samples::{AudioSamples, nzu};
 /// use audio_samples_io::AudioReader;
 ///
-/// let mut stream = audio_samples_io::open_streamed_any("audio.flac")?;
+/// let mut stream = audio_samples_io::open_stream("audio.flac")?;
 /// let info = stream.info().clone();
 /// let mut buffer = AudioSamples::<f32>::zeros_multi(info.channels, nzu!(1024), info.sample_rate);
 /// while stream.read_into(&mut buffer, nzu!(1024))? > 0 {
@@ -51,13 +49,10 @@ where
     R: ReadSeek,
 {
     /// A streamed WAV reader.
-    #[cfg(feature = "wav")]
     Wav(crate::wav::StreamedWavFile<R>),
     /// A streamed FLAC reader.
-    #[cfg(feature = "flac")]
     Flac(crate::flac::StreamedFlacFile<R>),
     /// A streamed AIFF reader.
-    #[cfg(feature = "aiff")]
     Aiff(crate::aiff::StreamedAiffFile<R>),
     /// A streamed Ogg Opus reader.
     #[cfg(feature = "opus")]
@@ -68,11 +63,8 @@ where
 macro_rules! each_reader {
     ($self:expr, $r:ident => $body:expr) => {
         match $self {
-            #[cfg(feature = "wav")]
             StreamedAudioReader::Wav($r) => $body,
-            #[cfg(feature = "flac")]
             StreamedAudioReader::Flac($r) => $body,
-            #[cfg(feature = "aiff")]
             StreamedAudioReader::Aiff($r) => $body,
             #[cfg(feature = "opus")]
             StreamedAudioReader::Opus($r) => $body,
@@ -96,8 +88,8 @@ where
 
 /// A streaming audio writer that is agnostic to the underlying file format.
 ///
-/// Returned by [`create_streamed`](crate::create_streamed) and
-/// [`create_streamed_with`](crate::create_streamed_with). It implements
+/// Returned by [`create_stream`](crate::create_stream), [`create_stream_with`](crate::create_stream_with)
+/// and [`create_stream_to`](crate::create_stream_to). It implements
 /// [`AudioWriter`](crate::AudioWriter), forwarding every call to the wrapped writer, so you can
 /// write format-independent code:
 ///
@@ -106,13 +98,12 @@ where
 /// use audio_samples_io::AudioWriter;
 ///
 /// // Same code path whether the extension is .wav, .flac or .aiff.
-/// let mut writer = audio_samples_io::create_streamed::<_, i16>("out.flac", 2, 44100)?;
+/// let mut writer = audio_samples_io::create_stream::<_, i16>("out.flac", channels!(2), sample_rate!(44100))?;
 /// let chunk = AudioSamples::<i16>::zeros_multi(channels!(2), nzu!(4096), sample_rate!(44100));
 /// writer.write(&chunk)?;
 /// writer.finish()?;
 /// # Ok::<(), audio_samples_io::Error>(())
 /// ```
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StreamedAudioWriter<W>
@@ -120,13 +111,10 @@ where
     W: WriteSeek,
 {
     /// A streaming WAV writer.
-    #[cfg(feature = "wav")]
     Wav(crate::wav::StreamedWavWriter<W>),
     /// A streaming FLAC writer.
-    #[cfg(feature = "flac")]
     Flac(crate::flac::StreamedFlacWriter<W>),
     /// A streaming AIFF writer.
-    #[cfg(feature = "aiff")]
     Aiff(crate::aiff::StreamedAiffWriter<W>),
     /// A streaming Ogg Opus writer.
     #[cfg(feature = "opus")]
@@ -160,15 +148,11 @@ where
 }
 
 /// Runs `$body` with `$w` bound to the writer inside any variant of `StreamedAudioWriter`.
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 macro_rules! each_writer {
     ($self:expr, $w:ident => $body:expr) => {
         match $self {
-            #[cfg(feature = "wav")]
             StreamedAudioWriter::Wav($w) => $body,
-            #[cfg(feature = "flac")]
             StreamedAudioWriter::Flac($w) => $body,
-            #[cfg(feature = "aiff")]
             StreamedAudioWriter::Aiff($w) => $body,
             #[cfg(feature = "opus")]
             StreamedAudioWriter::Opus($w) => $body,
@@ -176,7 +160,6 @@ macro_rules! each_writer {
     };
 }
 
-#[cfg(any(feature = "wav", feature = "flac", feature = "aiff", feature = "opus"))]
 impl<W> crate::traits::AudioWriter for StreamedAudioWriter<W>
 where
     W: WriteSeek,

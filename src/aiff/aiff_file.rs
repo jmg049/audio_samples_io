@@ -26,7 +26,7 @@ use audio_samples::{AudioSamples, I24, traits::StandardSample};
 use crate::aiff::extended::{decode_extended, encode_extended};
 use crate::error::{Error, Result, ErrorPosition, bytes_at};
 use crate::traits::{AudioFile, AudioFileRead};
-use crate::types::{AudioDataSource, OpenOptions, ValidatedSampleType};
+use crate::types::{AudioDataSource, ValidatedSampleType};
 
 /// How the SSND payload is encoded, derived from form type + compression code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,13 +335,9 @@ impl<'a> AiffFile<'a> {
 
 impl<'a> AudioFile for AiffFile<'a> {
     fn open<P: AsRef<Path>>(fp: P) -> Result<Self> {
-        Self::open_with_options(fp, OpenOptions::default())
-    }
-
-    fn open_with_options<P: AsRef<Path>>(fp: P, options: OpenOptions) -> Result<Self> {
         let path = fp.as_ref().to_path_buf();
         let file = std::fs::File::open(&path)?;
-        Self::from_file(file, path, options)
+        Self::from_file(file, path)
     }
 
     fn len(&self) -> u64 {
@@ -368,10 +364,10 @@ impl<'a> AiffFile<'a> {
     }
 
     /// Parse an open AIFF file, mapped or read into memory as `options` say.
-    pub(crate) fn from_file(file: std::fs::File, path: PathBuf, options: OpenOptions) -> Result<Self> {
+    pub(crate) fn from_file(file: std::fs::File, path: PathBuf) -> Result<Self> {
         let file_size = file.metadata()?.len();
 
-        let data_source = if options.use_memory_map && file_size <= crate::MAX_MMAP_SIZE {
+        let data_source = if file_size <= crate::MAX_MMAP_SIZE {
             // SAFETY: the file is open for the lifetime of the mmap.
             let mmap = unsafe { memmap2::Mmap::map(&file)? };
             AudioDataSource::MemoryMapped(mmap)
@@ -403,7 +399,7 @@ impl<'a> AiffFile<'a> {
             block_align,
             self.total_samples(),
             duration,
-            crate::types::FileType::AIFF,
+            crate::Format::Aiff,
             self.sample_type.into(),
         ))
     }

@@ -1,6 +1,5 @@
 //! AIFF/AIFF-C read + write round-trips.
 
-#![cfg(feature = "aiff")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -13,8 +12,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use audio_samples::{AudioSamples, I24, sample_rate, sine_wave, traits::StandardSample};
-use audio_samples_io::types::FileType;
-use audio_samples_io::{info, peek_native_type, read, write};
+use audio_samples_io::{info, read, write};
 
 fn tmp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(name)
@@ -59,9 +57,9 @@ fn aiff_reports_metadata() {
     let path = tmp("aio_aiff_info.aiff");
     write(&path, &audio).expect("write");
 
-    assert_eq!(FileType::detect(&path), FileType::AIFF);
+    assert_eq!(info(&path).expect("info").format, audio_samples_io::Format::Aiff);
     assert_eq!(
-        peek_native_type(&path).expect("peek"),
+        info(&path).expect("info").sample_type,
         audio_samples_io::ValidatedSampleType::I16
     );
 

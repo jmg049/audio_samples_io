@@ -1,6 +1,5 @@
 //! `StreamedAiffFile` incremental read tests.
 
-#![cfg(feature = "aiff")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -214,7 +213,7 @@ fn streamed_aiff_works_over_read_only_source() {
 }
 
 #[test]
-fn open_streamed_any_opens_aiff() {
+fn open_stream_opens_aiff() {
     let sr = sample_rate!(44100);
     let audio: AudioSamples<'static, f32> =
         sine_wave::<f32>(440.0, Duration::from_secs_f64(0.1), sr, 0.5).expect("generate signal");
@@ -222,7 +221,7 @@ fn open_streamed_any_opens_aiff() {
     write(&path, &audio).expect("write aiff");
 
     use audio_samples_io::AudioReader;
-    let mut stream = audio_samples_io::open_streamed_any(&path).expect("open");
+    let mut stream = audio_samples_io::open_stream(&path).expect("open");
     assert_eq!(stream.info().channels.get(), 1);
     assert_eq!(stream.info().sample_rate.get(), 44100);
     assert_eq!(stream.info().frames, Some(audio.samples_per_channel().get() as u64));
