@@ -742,6 +742,29 @@ mod tests {
         assert_eq!(info.channels, 1);
     }
 
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "mp3"))]
+    fn interleaved_reads_mp3() {
+        use audio_samples::{AudioSamples, sample_rate};
+        let frames = 5000usize;
+        let planar: Vec<f32> = (0..2 * frames).map(|i| ((i % 100) as f32 / 100.0 - 0.5) * 0.5).collect();
+        let planar = ndarray::Array2::from_shape_vec((2, frames), planar).expect("shape the samples");
+        let audio = AudioSamples::new_multi_channel(planar, sample_rate!(44_100)).expect("make the audio");
+        let path = std::env::temp_dir().join(format!("asio_py_mp3_{}.mp3", std::process::id()));
+        crate::write(&path, &audio).expect("write the test file");
+        let expected = crate::read::<_, f32>(&path)
+            .expect("read")
+            .to_interleaved_vec()
+            .into_vec();
+        let (samples, info) = read_interleaved_with_info::<_, f32>(&path).expect("read");
+        assert_eq!(samples.into_vec(), expected);
+        assert_eq!(expected.len(), 2 * frames);
+        assert_eq!(info.sample_rate.get(), 44_100);
+        assert_eq!(info.channels, 2);
+        assert_eq!(info.file_type, crate::Format::Mp3);
+        std::fs::remove_file(&path).ok();
+    }
+
     /// A stereo 16-bit AIFF file at a temporary path, with its interleaved samples.
     fn aiff_case(name: &str) -> (std::path::PathBuf, Vec<i16>) {
         use audio_samples::{AudioSamples, sample_rate};
