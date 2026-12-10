@@ -1,12 +1,12 @@
 //! One streaming reader type and one streaming writer type for every format.
 //!
-//! [`StreamedAudioReader`] reads a WAV, FLAC, AIFF or Ogg Opus stream, and
+//! [`StreamedAudioReader`] reads a WAV, FLAC, AIFF, MP3, Ogg Opus or Ogg Vorbis stream, and
 //! [`open_stream`](crate::open_stream) opens one from a path, finding the format from the file's
 //! first bytes. It implements [`AudioReader`](crate::AudioReader), so it can both seek and decode
 //! samples with [`read_into`](crate::AudioReader::read_into).
 //!
-//! [`StreamedAudioWriter`] writes a file frame block by frame block, in WAV, FLAC, AIFF or Ogg
-//! Opus, so code that streams audio out does not depend on the format.
+//! [`StreamedAudioWriter`] writes a file frame block by frame block, in WAV, FLAC, AIFF, MP3, Ogg
+//! Opus or Ogg Vorbis, so code that streams audio out does not depend on the format.
 //! [`create_stream`](crate::create_stream) chooses the format from the file extension and
 //! [`create_stream_with`](crate::create_stream_with) takes it from the options. It implements
 //! [`AudioWriter`](crate::AudioWriter): each call to [`write`](crate::AudioWriter::write) encodes
@@ -60,6 +60,9 @@ where
     /// A streamed MP3 reader.
     #[cfg(feature = "mp3")]
     Mp3(crate::mp3::StreamedMp3File<R>),
+    /// A streamed Ogg Vorbis reader.
+    #[cfg(feature = "vorbis")]
+    Vorbis(crate::ogg::StreamedVorbisFile<R>),
 }
 
 /// Runs `$body` with `$r` bound to the reader inside any variant of `StreamedAudioReader`.
@@ -73,6 +76,8 @@ macro_rules! each_reader {
             StreamedAudioReader::Opus($r) => $body,
             #[cfg(feature = "mp3")]
             StreamedAudioReader::Mp3($r) => $body,
+            #[cfg(feature = "vorbis")]
+            StreamedAudioReader::Vorbis($r) => $body,
         }
     };
 }
@@ -127,6 +132,9 @@ where
     /// A streaming MP3 writer.
     #[cfg(feature = "mp3")]
     Mp3(crate::mp3::StreamedMp3Writer<W>),
+    /// A streaming Ogg Vorbis writer.
+    #[cfg(feature = "vorbis")]
+    Vorbis(crate::ogg::StreamedVorbisWriter<W>),
 }
 
 impl<R> crate::traits::AudioReader for StreamedAudioReader<R>
@@ -166,6 +174,8 @@ macro_rules! each_writer {
             StreamedAudioWriter::Opus($w) => $body,
             #[cfg(feature = "mp3")]
             StreamedAudioWriter::Mp3($w) => $body,
+            #[cfg(feature = "vorbis")]
+            StreamedAudioWriter::Vorbis($w) => $body,
         }
     };
 }

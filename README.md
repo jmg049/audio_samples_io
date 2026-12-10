@@ -11,7 +11,7 @@
 
 Rust crate providing audio file I/O utilities and helpers.
 
-`audio_samples_io` is the I/O layer of the AudioSamples ecosystem. It builds on top of the representations provided by `audio_samples` to provide reading, writing, and streaming for WAV, FLAC, AIFF, Ogg Opus and MP3 files.
+`audio_samples_io` is the I/O layer of the AudioSamples ecosystem. It builds on top of the representations provided by `audio_samples` to provide reading, writing, and streaming for WAV, FLAC, AIFF, Ogg Opus, Ogg Vorbis and MP3 files.
 
 ## The AudioSamples Ecosystem
 
@@ -47,13 +47,16 @@ Every format is read and written through the same functions. Reading finds the f
 | FLAC | `.flac` | 1 to 32 bits, up to 8 channels, seeking | 16 or 24 bits, levels 0 to 8, MD5 | always |
 | AIFF, AIFF-C | `.aiff`, `.aif`, `.aifc` | Big- and little-endian PCM, 32- and 64-bit float | PCM and float | always |
 | Ogg Opus | `.opus`, `.ogg` | Any channel count, at the rate it was written at | Mono or stereo at 8, 12, 16, 24 or 48 kHz, any bit rate | `opus` (default) |
+| Ogg Vorbis | `.ogg`, `.oga` | Any rate and channel count, gapless, chained streams, sample-exact seeking | Any rate, 1 to 255 channels, quality or bit rate; `WriteOptions::codec(Codec::Vorbis)` | `vorbis` (default) |
 | MP3 | `.mp3`, `.mp2`, `.mp1` | MPEG-1, 2 and 2.5, Layers I, II and III, free format; gapless; length from the Xing, Info or VBRI header; sample-exact seeks; ID3 and APE tags skipped | Layer III, mono or stereo at the nine MPEG rates, constant, average or variable bit rate, with an Info frame and LAME tag for gapless reads | `mp3` (default) |
 
 Opus is coded through the pure-Rust [`ruopus`](https://crates.io/crates/ruopus) codec. Writing Opus takes audio at 8, 12, 16, 24 or 48 kHz, coded at that rate; audio at any other rate, such as 44.1 kHz, is an error, not resampled. Reading gives back the rate the file was written at, with exactly the frames written; `ReadOptions::opus_rate` picks another decode rate.
 
+Vorbis is coded through the pure-Rust [`ruvorbis`](https://crates.io/crates/ruvorbis) codec, with this crate's own Ogg layer. Reads are gapless (the encoder's lead-in and padding are removed using the granule positions, so a file written from `n` frames reads back as `n` frames), channels come out in WAVE order, and chained files read as one stream when every link has the same rate and channel count. Reading picks Opus or Vorbis from the file's contents, whatever the extension; writing `.ogg` gives Opus unless `WriteOptions::codec(Codec::Vorbis)` asks for Vorbis.
+
 MP3 is coded through the pure-Rust [`rump3`](https://crates.io/crates/rump3) codec. Reads are gapless: the encoder delay and padding a LAME, ffmpeg or `rump3` file records are removed, so a read gives exactly the samples that were encoded, as ffmpeg and soundfile do (`ReadOptions::gapless(false)` keeps them). Large files decode on several threads, with the same samples as on one. Writing takes one or two channels at 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz; other audio is an error, not resampled or downmixed. `Bitrate::Constant` takes the nearest MPEG bit rate, `Bitrate::Average` is average bit rate and `Bitrate::Quality` is VBR on LAME's `-V` scale; `WriteOptions::complexity` sets the encoder's effort. ID3 tags are skipped, not yet read or written.
 
-Ogg Vorbis and AAC/ALAC in MP4 come next, each read and written, through the sibling codec crates `ruvorbis` and `ruaac`.
+AAC and ALAC in MP4 come next, each read and written, through the sibling codec crate `ruaac`.
 
 ## Quick start
 

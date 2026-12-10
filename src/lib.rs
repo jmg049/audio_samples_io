@@ -30,6 +30,7 @@
 //! | AIFF, AIFF-C | `.aiff`, `.aif`, `.aifc` | Big- and little-endian PCM, 32- and 64-bit float | PCM and float | always |
 //! | Ogg Opus | `.opus`, `.ogg` | Any channel count, at the rate it was written at | Mono or stereo at 8, 12, 16, 24 or 48 kHz, any bit rate | `opus` (default) |
 //! | MP3 | `.mp3`, `.mp2`, `.mp1` | MPEG-1, 2 and 2.5, Layers I, II and III, free format; gapless; length from the Xing, Info or VBRI header; sample-exact seeks; ID3 and APE tags skipped | Layer III, mono or stereo at the nine MPEG rates, constant, average or variable bit rate, with an Info frame and LAME tag for gapless reads | `mp3` (default) |
+//! | Ogg Vorbis | `.ogg`, `.oga` | Any rate and channel count, gapless, chained streams, sample-exact seeking | Any rate, 1 to 255 channels, quality or bit rate; `WriteOptions::codec(Codec::Vorbis)` | `vorbis` (default) |
 //!
 //! [`Format`] also names the containers that later releases add (CAF, Wave64, AU, MP4, ADTS,
 //! Matroska, WavPack, NIST SPHERE, raw PCM); a file in one of them gives
@@ -89,7 +90,8 @@
 //! |---|---|
 //! | `opus` (default) | Ogg Opus, through the `ruopus` codec |
 //! | `mp3` (default) | MP3, through the `rump3` codec |
-//! | `full` | `opus`, `mp3` and `flac-parallel` |
+//! | `vorbis` (default) | Ogg Vorbis, through the `ruvorbis` codec |
+//! | `full` | `opus`, `mp3`, `vorbis` and `flac-parallel` |
 //! | `flac-parallel` | Encodes FLAC frames on rayon's global thread pool |
 //! | `numpy` | The `python` module: reads into NumPy arrays |
 //! | `resampling` | `read_and_resample` and core's resampler |
@@ -112,6 +114,7 @@ mod fastio;
 pub mod flac;
 pub mod format;
 mod info;
+pub mod ogg;
 #[cfg(feature = "opus")]
 pub mod opus;
 #[cfg(feature = "mp3")]
@@ -151,8 +154,10 @@ pub use crate::flac::{CompressionLevel, StreamedFlacFile, StreamedFlacWriter};
 pub use crate::format::{Codec, Format, ParseFormatError};
 pub use crate::info::{
     AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, Mp3ChannelMode, Mp3Details, MpegVersion, OpusDetails,
-    WavDetails,
+    VorbisDetails, WavDetails,
 };
+#[cfg(feature = "vorbis")]
+pub use crate::ogg::{StreamedVorbisFile, StreamedVorbisWriter, write_vorbis};
 #[cfg(feature = "opus")]
 pub use crate::opus::{OpusFile, StreamedOpusFile, StreamedOpusWriter, write_opus};
 #[cfg(feature = "mp3")]

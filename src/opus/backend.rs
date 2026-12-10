@@ -1,4 +1,4 @@
-//! Ogg Opus in the format registry.
+//! Ogg Opus in the format registry, reached through the Ogg backend once it has found Opus.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -16,28 +16,6 @@ use crate::WriteSeek;
 
 /// The Ogg Opus backend.
 pub(crate) struct OpusBackend;
-
-/// An error unless the Ogg file behind `src` holds Opus, the one Ogg codec read here.
-fn require_opus(src: &Source<'_>) -> Result<()> {
-    // The first page of an Ogg Opus file holds one packet, `OpusHead`, after the 27-byte page
-    // header and the 1-byte segment table.
-    match src.head().get(28..36) {
-        Some(b"OpusHead") => Ok(()),
-        _ if src.head().starts_with(b"OggS") => {
-            let codec = match src.head().get(29..35) {
-                Some(b"vorbis") => "Vorbis",
-                Some(b"FLAC\x01\x00") | Some(b"FLAC\x01\x01") => "FLAC",
-                _ => "a codec other than Opus",
-            };
-            Err(crate::Error::unsupported(
-                Some(crate::Format::Ogg),
-                format!("this Ogg file holds {codec}; only Ogg Opus is read"),
-            ))
-        },
-        // Not Ogg at all: the Opus parser reports what is wrong.
-        _ => Ok(()),
-    }
-}
 
 /// The Opus read options `opts` asks for.
 fn read_options(opts: &ReadOptions) -> crate::opus::OpusReadOptions {
@@ -71,13 +49,11 @@ fn bitrate(opts: &WriteOptions, channels: u32) -> Result<u32> {
 
 /// A streamed reader over the file behind `src`.
 fn open_buffered_with(src: Source<'_>, opts: &ReadOptions) -> Result<StreamedOpusFile<BufReader<File>>> {
-    require_opus(&src)?;
     StreamedOpusFile::with_options(BufReader::new(src.file), src.path.to_path_buf(), read_options(opts))
 }
 
 /// The whole file behind `src`, read into memory.
 fn load(mut src: Source<'_>, opts: &ReadOptions) -> Result<OpusFile> {
-    require_opus(&src)?;
     let len = usize::try_from(src.len()?).unwrap_or(0);
     let mut data = Vec::with_capacity(len);
     src.file.read_to_end(&mut data)?;

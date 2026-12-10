@@ -378,8 +378,9 @@ macro_rules! dispatch {
             builtin [Wav => $crate::wav::backend::WavBackend]
             builtin [Flac => $crate::flac::backend::FlacBackend]
             builtin [Aiff => $crate::aiff::backend::AiffBackend]
+            // Ogg picks Opus or Vorbis from the stream; each needs its feature.
+            builtin [Ogg => $crate::ogg::backend::OggBackend]
             // Codec crates, each behind its feature.
-            feature ["opus", Ogg => $crate::opus::backend::OpusBackend]
             feature ["mp3", Mp3 => $crate::mp3::backend::Mp3Backend]
         )
     };

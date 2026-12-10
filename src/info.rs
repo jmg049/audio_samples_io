@@ -152,6 +152,8 @@ pub enum FormatDetails {
     Opus(OpusDetails),
     /// MP3 (MPEG audio).
     Mp3(Mp3Details),
+    /// Ogg Vorbis.
+    Vorbis(VorbisDetails),
 }
 
 /// The WAV header fields beyond [`AudioInfo`].
@@ -248,6 +250,24 @@ pub struct Mp3Details {
     /// give exactly the samples the encoder was given. True when the file records them and
     /// [`ReadOptions::gapless`](crate::ReadOptions::gapless) is left on.
     pub gapless: bool,
+}
+
+/// The Ogg Vorbis header fields beyond [`AudioInfo`], from the first link's headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VorbisDetails {
+    /// The encoder's vendor string, from the comment header.
+    pub vendor: String,
+    /// The bit rates the identification header declares, in bits per second, where it gives them.
+    pub nominal_bitrate: Option<u32>,
+    /// The declared upper bit rate.
+    pub maximum_bitrate: Option<u32>,
+    /// The declared lower bit rate.
+    pub minimum_bitrate: Option<u32>,
+    /// The short and long block sizes, in samples.
+    pub block_sizes: (u16, u16),
+    /// Links in a chained stream: 1 for an ordinary file.
+    pub links: u32,
 }
 
 #[cfg(test)]

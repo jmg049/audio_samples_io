@@ -303,7 +303,7 @@ fn opus_bitrate_and_codec_options() {
 
     let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(1.5))).unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err}");
-    let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().codec(Codec::Vorbis)).unwrap_err();
+    let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().codec(Codec::Mp3)).unwrap_err();
     assert!(matches!(err, Error::Unsupported(_)), "{err}");
 
     let at16k: AudioSamples<'static, f32> =

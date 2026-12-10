@@ -163,6 +163,7 @@ fn first_crate_frame() -> String {
             && (l.contains("audio_samples_io/src")
                 || l.contains("./src/")
                 || l.contains("/ruopus/src")
+                || l.contains("/ruvorbis/src")
                 || l.contains("/audio_samples/src"))
         {
             return l.trim_start_matches("at ").to_string();
@@ -728,6 +729,33 @@ fn mp3_seeds() -> Vec<Seed> {
     seeds
 }
 
+#[cfg(feature = "vorbis")]
+fn vorbis_seeds() -> Vec<Seed> {
+    let mut seeds = Vec::new();
+    for (name, channels, rate, frames) in [("vorbis mono 8k", 1, 8000, 3000), ("vorbis 6ch 48k", 6, 48000, 1500)] {
+        let audio = audio_i16(channels, frames, rate).to_format::<f32>();
+        let mut out = Vec::new();
+        let opts = audio_samples_io::WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(0.0));
+        audio_samples_io::write_vorbis(&mut out, &audio, &opts).unwrap();
+        seeds.push(Seed {
+            name: name.into(),
+            ext: "ogg",
+            bytes: out,
+            header_len: 320,
+        });
+    }
+    // Two links back to back: a chained stream.
+    let mut chained = seeds[0].bytes.clone();
+    chained.extend_from_slice(&seeds[0].bytes);
+    seeds.push(Seed {
+        name: "vorbis chained".into(),
+        ext: "ogg",
+        bytes: chained,
+        header_len: 320,
+    });
+    seeds
+}
+
 // ---------------------------------------------------------------------------------------------
 // Mutations
 // ---------------------------------------------------------------------------------------------
@@ -1107,6 +1135,18 @@ fn mp3_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
     });
 }
 
+#[cfg(feature = "vorbis")]
+fn vorbis_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
+    use audio_samples_io::{AudioReader, StreamedVorbisFile};
+    guard(case, "StreamedVorbisFile", || {
+        if let Ok(mut s) = StreamedVorbisFile::new(Cursor::new(bytes)) {
+            let _ = s.info();
+            let _ = s.comments().count();
+            drive(&mut s, case, bytes.len(), rng);
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------------------------
@@ -1152,6 +1192,8 @@ fn all_seeds() -> Vec<(Seed, Specific)> {
     seeds.extend(opus_seeds().into_iter().map(|s| (s, opus_specific as Specific)));
     #[cfg(feature = "mp3")]
     seeds.extend(mp3_seeds().into_iter().map(|s| (s, mp3_specific as Specific)));
+    #[cfg(feature = "vorbis")]
+    seeds.extend(vorbis_seeds().into_iter().map(|s| (s, vorbis_specific as Specific)));
     seeds
 }
 
