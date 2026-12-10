@@ -155,11 +155,13 @@ where
 }
 
 /// Writes audio to a file, in the format the path's extension names (`.wav`, `.flac`,
-/// `.aif`/`.aiff`, `.opus`/`.ogg`).
+/// `.aif`/`.aiff`, `.opus`/`.ogg`, `.mp3`).
 ///
 /// WAV and AIFF store the audio's own sample type; FLAC stores 16 bits for `i16` audio and 24
 /// bits otherwise; Opus encodes at 64 kb/s and takes audio at 8, 12, 16, 24 or 48 kHz with one or
-/// two channels (other audio is an error, not resampled). [`write_with`] changes any of these. An
+/// two channels (other audio is an error, not resampled); MP3 encodes at 128 kb/s (64 kb/s mono,
+/// half these below 32 kHz) and takes one or two channels at the nine MPEG sample rates.
+/// [`write_with`] changes any of these. An
 /// existing file is replaced.
 ///
 /// ```no_run

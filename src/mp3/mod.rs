@@ -45,9 +45,9 @@
 //! in memory first, so its output always has the Info frame.
 //!
 //! [`WriteOptions::bitrate`](crate::WriteOptions::bitrate) chooses the rate:
-//! [`Bitrate::Constant`](crate::Bitrate::Constant) takes the MPEG bit rate nearest the one asked
-//! for, [`Bitrate::Average`](crate::Bitrate::Average) is average bit rate, and
-//! [`Bitrate::Quality`](crate::Bitrate::Quality) is VBR on LAME's `-V` scale (quality 1.0 is
+//! [`Bitrate::Constant`] takes the MPEG bit rate nearest the one asked
+//! for, [`Bitrate::Average`] is average bit rate, and
+//! [`Bitrate::Quality`] is VBR on LAME's `-V` scale (quality 1.0 is
 //! `-V 0`, 0.0 is `-V 9`). The default is 128 kb/s constant for stereo and 64 kb/s for mono at
 //! 32 kHz and above, half that below. [`WriteOptions::complexity`](crate::WriteOptions::complexity)
 //! sets the encoder's effort, 0 to 10 (default 5).

@@ -29,8 +29,9 @@
 //! | FLAC | `.flac` | 1 to 32 bits, up to 8 channels, seeking | 16 or 24 bits, levels 0 to 8, MD5 | always |
 //! | AIFF, AIFF-C | `.aiff`, `.aif`, `.aifc` | Big- and little-endian PCM, 32- and 64-bit float | PCM and float | always |
 //! | Ogg Opus | `.opus`, `.ogg` | Any channel count, at the rate it was written at | Mono or stereo at 8, 12, 16, 24 or 48 kHz, any bit rate | `opus` (default) |
+//! | MP3 | `.mp3`, `.mp2`, `.mp1` | MPEG-1, 2 and 2.5, Layers I, II and III, free format; gapless; length from the Xing, Info or VBRI header; sample-exact seeks; ID3 and APE tags skipped | Layer III, mono or stereo at the nine MPEG rates, constant, average or variable bit rate, with an Info frame and LAME tag for gapless reads | `mp3` (default) |
 //!
-//! [`Format`] also names the containers that later releases add (CAF, Wave64, AU, MP3, MP4, ADTS,
+//! [`Format`] also names the containers that later releases add (CAF, Wave64, AU, MP4, ADTS,
 //! Matroska, WavPack, NIST SPHERE, raw PCM); a file in one of them gives
 //! [`Error::Unsupported`] naming it.
 //!
@@ -87,7 +88,8 @@
 //! | Feature | Adds |
 //! |---|---|
 //! | `opus` (default) | Ogg Opus, through the `ruopus` codec |
-//! | `full` | `opus` and `flac-parallel` |
+//! | `mp3` (default) | MP3, through the `rump3` codec |
+//! | `full` | `opus`, `mp3` and `flac-parallel` |
 //! | `flac-parallel` | Encodes FLAC frames on rayon's global thread pool |
 //! | `numpy` | The `python` module: reads into NumPy arrays |
 //! | `resampling` | `read_and_resample` and core's resampler |

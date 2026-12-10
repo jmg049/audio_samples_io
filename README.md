@@ -11,7 +11,7 @@
 
 Rust crate providing audio file I/O utilities and helpers.
 
-`audio_samples_io` is the I/O layer of the AudioSamples ecosystem. It builds on top of the representations provided by `audio_samples` to provide reading, writing, and streaming for WAV, FLAC, AIFF and Ogg Opus files.
+`audio_samples_io` is the I/O layer of the AudioSamples ecosystem. It builds on top of the representations provided by `audio_samples` to provide reading, writing, and streaming for WAV, FLAC, AIFF, Ogg Opus and MP3 files.
 
 ## The AudioSamples Ecosystem
 
@@ -20,7 +20,7 @@ Rust crate providing audio file I/O utilities and helpers.
 audio_samples
 ├── core types, signal generation, DSP, analysis
 ├── audio_samples_io
-│   └── file I/O: read and write WAV, FLAC, AIFF and Opus
+│   └── file I/O: read and write WAV, FLAC, AIFF, Opus and MP3
 ├── audio_samples_python
 │   └── python bindings via PyO3
 ├── audio_samples_streaming
@@ -32,7 +32,7 @@ audio_samples
 | Crate | What it provides | Start here if... |
 |---|---|---|
 | [`audio_samples`](https://crates.io/crates/audio_samples) | `AudioSamples<T>`, core types, signal generation, DSP, analysis | You need in-memory audio representations or signal processing primitives |
-| [`audio_samples_io`](https://crates.io/crates/audio_samples_io) | Read and write WAV, FLAC, AIFF and Opus files | You need to load or save audio files with minimal setup |
+| [`audio_samples_io`](https://crates.io/crates/audio_samples_io) | Read and write WAV, FLAC, AIFF, Opus and MP3 files | You need to load or save audio files with minimal setup |
 | [`audio_samples_python`](https://crates.io/crates/audio_samples_python) | Python bindings via PyO3 and NumPy interop | You want to use the library from Python or integrate with Python workflows |
 | [`audio_samples_streaming`](https://crates.io/crates/audio_samples_streaming) | Chunk-based streaming, real-time device I/O, async pipelines | You need real-time audio processing or streaming pipelines |
 | [`audio_samples_ml`](https://crates.io/crates/audio_samples_ml) | Speech-to-text (STT) and text-to-speech (TTS) integrations | You want to integrate transcription or synthesis into your audio pipeline |
@@ -47,10 +47,13 @@ Every format is read and written through the same functions. Reading finds the f
 | FLAC | `.flac` | 1 to 32 bits, up to 8 channels, seeking | 16 or 24 bits, levels 0 to 8, MD5 | always |
 | AIFF, AIFF-C | `.aiff`, `.aif`, `.aifc` | Big- and little-endian PCM, 32- and 64-bit float | PCM and float | always |
 | Ogg Opus | `.opus`, `.ogg` | Any channel count, at the rate it was written at | Mono or stereo at 8, 12, 16, 24 or 48 kHz, any bit rate | `opus` (default) |
+| MP3 | `.mp3`, `.mp2`, `.mp1` | MPEG-1, 2 and 2.5, Layers I, II and III, free format; gapless; length from the Xing, Info or VBRI header; sample-exact seeks; ID3 and APE tags skipped | Layer III, mono or stereo at the nine MPEG rates, constant, average or variable bit rate, with an Info frame and LAME tag for gapless reads | `mp3` (default) |
 
 Opus is coded through the pure-Rust [`ruopus`](https://crates.io/crates/ruopus) codec. Writing Opus takes audio at 8, 12, 16, 24 or 48 kHz, coded at that rate; audio at any other rate, such as 44.1 kHz, is an error, not resampled. Reading gives back the rate the file was written at, with exactly the frames written; `ReadOptions::opus_rate` picks another decode rate.
 
-MP3, Ogg Vorbis and AAC/ALAC in MP4 come next, each read and written, through the sibling codec crates `rump3`, `ruvorbis` and `ruaac`.
+MP3 is coded through the pure-Rust [`rump3`](https://crates.io/crates/rump3) codec. Reads are gapless: the encoder delay and padding a LAME, ffmpeg or `rump3` file records are removed, so a read gives exactly the samples that were encoded, as ffmpeg and soundfile do (`ReadOptions::gapless(false)` keeps them). Writing takes one or two channels at 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz; other audio is an error, not resampled or downmixed. `Bitrate::Constant` takes the nearest MPEG bit rate, `Bitrate::Average` is average bit rate and `Bitrate::Quality` is VBR on LAME's `-V` scale; `WriteOptions::complexity` sets the encoder's effort. ID3 tags are skipped, not yet read or written.
+
+Ogg Vorbis and AAC/ALAC in MP4 come next, each read and written, through the sibling codec crates `ruvorbis` and `ruaac`.
 
 ## Quick start
 
@@ -110,6 +113,12 @@ Streamed reads of WAV, AIFF, FLAC and Ogg Opus, from a path and from memory, at 
 
 ```bash
 cargo bench --bench streamed_read
+```
+
+MP3 reads, streamed reads, seeks and writes against `rump3` called directly (`ASIO_MP3_BENCH_DIR` points it at a folder of MP3 files):
+
+```bash
+cargo bench --bench mp3_rw
 ```
 
 I have included a small benchmark reported binary for collating benchmarks to a markdown file
