@@ -1,7 +1,7 @@
 //! MP3 in the format registry.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 
 use audio_samples::{AudioSamples, traits::StandardSample};
 
@@ -16,17 +16,52 @@ use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
 /// The MP3 backend.
 pub(crate) struct Mp3Backend;
 
+/// MP3 bytes a decode thread should have at least: below this, threads cost more than they save.
+const MIN_BYTES_PER_THREAD: usize = 256 * 1024;
+
 /// The whole file behind `src`, or the range `opts` names. A whole read lists the frames first
-/// when the header gives no length, so the result is allocated once. Samples are kept in the
-/// file's interleaved order (a column-major array, as WAV reads give), which saves a pass over
-/// them.
-fn read_file<T>(src: Source<'_>, opts: &ReadOptions) -> Result<(AudioSamples<'static, T>, StreamedMp3File<File>)>
+/// when the header gives no length, so the result is allocated once; a large file is read into
+/// memory and decoded on several threads. Samples are kept in the file's interleaved order (a
+/// column-major array, as WAV reads give), which saves a pass over them.
+fn read_file<T>(
+    mut src: Source<'_>,
+    opts: &ReadOptions,
+) -> Result<(AudioSamples<'static, T>, crate::BaseAudioInfo)>
 where
     T: StandardSample + 'static,
 {
-    let (start, end) = opts.range().unwrap_or((0, None));
     let whole = opts.range().is_none();
-    let mut stream = StreamedMp3File::open(src.file, src.path.to_path_buf(), opts.is_gapless(), whole)?;
+    let len = usize::try_from(src.len()?).unwrap_or(usize::MAX);
+    if whole && crate::fastio::decode_threads() > 1 && len >= 2 * MIN_BYTES_PER_THREAD {
+        let permit = crate::fastio::ThreadsPermit::try_acquire();
+        let threads = permit.threads(crate::fastio::decode_threads().min(len / MIN_BYTES_PER_THREAD));
+        if threads > 1 {
+            let mut bytes = Vec::with_capacity(len);
+            src.file.read_to_end(&mut bytes)?;
+            let stream = StreamedMp3File::open(
+                Cursor::new(bytes.as_slice()),
+                src.path.to_path_buf(),
+                opts.is_gapless(),
+                true,
+            )?;
+            return decode(stream, opts, Some((&bytes, threads)));
+        }
+    }
+    let stream = StreamedMp3File::open(src.file, src.path.to_path_buf(), opts.is_gapless(), whole)?;
+    decode(stream, opts, None)
+}
+
+/// The frames `opts` names from `stream`, on the threads `parallel` offers with the stream's bytes.
+fn decode<R, T>(
+    mut stream: StreamedMp3File<R>,
+    opts: &ReadOptions,
+    parallel: Option<(&[u8], usize)>,
+) -> Result<(AudioSamples<'static, T>, crate::BaseAudioInfo)>
+where
+    R: crate::ReadSeek,
+    T: StandardSample + 'static,
+{
+    let (start, end) = opts.range().unwrap_or((0, None));
     let total = crate::AudioReader::info(&stream).frames;
     let end = match (end, total) {
         (Some(e), Some(t)) => Some(e.min(t)),
@@ -42,7 +77,14 @@ where
     if start > 0 {
         crate::AudioReader::seek(&mut stream, start)?;
     }
-    let samples = stream.read_interleaved::<T>(end.map(|e| e - start))?;
+    let threaded = match parallel {
+        Some((bytes, threads)) => stream.read_interleaved_parallel::<T>(bytes, threads)?,
+        None => None,
+    };
+    let samples = match threaded {
+        Some(samples) => samples,
+        None => stream.read_interleaved::<T>(end.map(|e| e - start))?,
+    };
     let channels = crate::AudioReader::info(&stream).channels;
     let rate = crate::AudioReader::info(&stream).sample_rate;
     let frames = samples.len() / channels.get() as usize;
@@ -59,7 +101,7 @@ where
             .map_err(|e| crate::Error::malformed(Some(crate::Format::Mp3), format!("buffer shape: {e}")))?;
         AudioSamples::new_multi_channel(array, rate)?
     };
-    Ok((audio, stream))
+    Ok((audio, stream.base_audio_info()))
 }
 
 impl Backend for Mp3Backend {
@@ -141,7 +183,7 @@ impl Backend for Mp3Backend {
     where
         T: StandardSample + 'static,
     {
-        let (audio, stream) = read_file::<T>(src, &ReadOptions::default())?;
-        Ok((audio.to_interleaved_vec(), stream.base_audio_info()))
+        let (audio, info) = read_file::<T>(src, &ReadOptions::default())?;
+        Ok((audio.to_interleaved_vec(), info))
     }
 }

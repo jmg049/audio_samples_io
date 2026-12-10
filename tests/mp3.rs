@@ -748,3 +748,80 @@ fn lying_headers_and_damage() {
             .is_err()
     );
 }
+
+/// Large files decode on several threads; the result equals a decode on one thread bit for bit,
+/// also for damaged files, cut streams and files without a Xing header.
+#[test]
+fn threaded_reads_equal_serial_reads() {
+    let audio = signal(44_100, 2, 44_100 * 50);
+    let mut vbr = Vec::new();
+    audio_samples_io::write_to(
+        &mut vbr,
+        &audio,
+        &WriteOptions::new()
+            .format(Format::Mp3)
+            .bitrate(Bitrate::Quality(0.9))
+            .complexity(0),
+    )
+    .unwrap();
+    let mono = signal(16_000, 1, 16_000 * 200);
+    let mut speech = Vec::new();
+    audio_samples_io::write_to(
+        &mut speech,
+        &mono,
+        &WriteOptions::new()
+            .format(Format::Mp3)
+            .bitrate(Bitrate::Constant(32_000))
+            .complexity(0),
+    )
+    .unwrap();
+    let mut cases = vec![("vbr", vbr.clone()), ("speech", speech)];
+    // Damage: bytes overwritten in many frames.
+    let mut damaged = vbr.clone();
+    let mut seed = 5u32;
+    for _ in 0..300 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let at = 2000 + (seed as usize >> 4) % (damaged.len() - 2000);
+        damaged[at] ^= 0x5A;
+    }
+    cases.push(("damaged", damaged));
+    // A stream cut out of the middle: no Info frame, the first frames lack reservoir data.
+    cases.push(("cut", vbr[vbr.len() / 3..].to_vec()));
+    for (name, bytes) in cases {
+        let path = dir().join(format!("threads_{name}.mp3"));
+        std::fs::write(&path, &bytes).unwrap();
+        audio_samples_io::set_thread_limit(NonZeroUsize::new(1));
+        let serial: AudioSamples<'static, f32> = audio_samples_io::read(&path).unwrap();
+        let serial16: AudioSamples<'static, i16> = audio_samples_io::read(&path).unwrap();
+        audio_samples_io::set_thread_limit(NonZeroUsize::new(6));
+        let threaded: AudioSamples<'static, f32> = audio_samples_io::read(&path).unwrap();
+        let threaded16: AudioSamples<'static, i16> = audio_samples_io::read(&path).unwrap();
+        audio_samples_io::set_thread_limit(None);
+        let (s, t) = (
+            serial.to_interleaved_vec().into_vec(),
+            threaded.to_interleaved_vec().into_vec(),
+        );
+        assert_eq!(s.len(), t.len(), "{name}");
+        let first = s.iter().zip(&t).position(|(a, b)| a.to_bits() != b.to_bits());
+        if let Some(i) = first {
+            panic!(
+                "{name}: first difference at {i} of {}: {:?} vs {:?}",
+                s.len(),
+                &s[i..i + 6],
+                &t[i..i + 6]
+            );
+        }
+        assert_eq!(
+            serial16.to_interleaved_vec().into_vec(),
+            threaded16.to_interleaved_vec().into_vec(),
+            "{name} i16"
+        );
+        if name == "vbr" || name == "cut" {
+            let streamed = read_all(&mut StreamedMp3File::new(Cursor::new(&bytes)).unwrap(), 4096);
+            assert!(streamed == s, "{name}: streamed");
+        }
+        if name == "cut" {
+            assert_eq!(s, rump3::decode_all(&bytes).unwrap().samples, "{name}: rump3");
+        }
+    }
+}

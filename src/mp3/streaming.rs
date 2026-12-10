@@ -511,6 +511,105 @@ where
         Ok(out)
     }
 
+    /// Decodes the whole stream from the start on up to `threads` threads into one interleaved
+    /// vector, as [`read_interleaved`](Self::read_interleaved) would. `bytes` are the bytes of the
+    /// source the reader was opened on, from offset 0. Each thread decodes a run of frames into
+    /// its own part of the output, after decoding the frames before the run that the bit
+    /// reservoir and filterbank need (`rump3::preroll_frames`), so the result equals a serial
+    /// decode bit for bit. `None` when the stream is too short to split, or the length is unknown.
+    pub(crate) fn read_interleaved_parallel<T>(&mut self, bytes: &[u8], threads: usize) -> Result<Option<Vec<T>>>
+    where
+        T: StandardSample + Send,
+    {
+        self.extend_index(usize::MAX)?;
+        let (Some(total), true) = (self.total, self.pos == 0 && self.next == 0) else {
+            return Ok(None);
+        };
+        let n = self.index.len();
+        let threads = threads.min(n / 16);
+        let Ok(total) = usize::try_from(total) else {
+            return Ok(None);
+        };
+        if threads < 2 || u64::try_from(bytes.len()).map_or(true, |len| len < self.window.end()) {
+            return Ok(None);
+        }
+        let records: Vec<FrameRecord> = self
+            .index
+            .iter()
+            .map(|e| FrameRecord {
+                offset: usize::try_from(e.offset).unwrap_or(usize::MAX),
+                len: usize::from(e.len),
+                header: self.first,
+                main_data_begin: e.main_data_begin,
+                main_data_len: e.main_data_len,
+            })
+            .collect();
+        let (spf, ch, lead) = (self.spf as usize, self.channels, self.lead);
+        let skip = usize::try_from(self.start_skip).unwrap_or(usize::MAX);
+        // The output frame where frame `k`'s samples start, clamped to the output.
+        let out_at = |k: usize| (k.saturating_sub(lead) * spf).saturating_sub(skip).min(total);
+        let mut out = vec![T::default(); total * ch];
+        let mut parts: Vec<(usize, usize, &mut [T])> = Vec::with_capacity(threads);
+        let mut rest: &mut [T] = &mut out;
+        let mut done = 0;
+        for t in 0..threads {
+            let (a, b) = (n * t / threads, n * (t + 1) / threads);
+            let len = (out_at(b) - out_at(a)) * ch;
+            let all = std::mem::take(&mut rest);
+            let (part, tail) = all.split_at_mut(len.min(all.len()));
+            rest = tail;
+            done += part.len();
+            parts.push((a, b, part));
+        }
+        if done != total * ch {
+            return Ok(None);
+        }
+        let mono_stream = ch == 1;
+        let results: Vec<Result<()>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = parts
+                .into_iter()
+                .map(|(a, b, part)| {
+                    let records = &records;
+                    std::thread::Builder::new()
+                        .stack_size(2 << 20)
+                        .spawn_scoped(scope, move || {
+                            decode_run(
+                                bytes,
+                                records,
+                                a,
+                                b,
+                                part,
+                                RunLayout {
+                                    spf,
+                                    ch,
+                                    lead,
+                                    skip,
+                                    total,
+                                    out_at: out_at(a),
+                                    mono_stream,
+                                },
+                            )
+                        })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| match h {
+                    Ok(h) => h
+                        .join()
+                        .unwrap_or_else(|_| Err(Error::malformed(Some(Format::Mp3), "decoder thread failed"))),
+                    Err(e) => Err(Error::Io(e)),
+                })
+                .collect()
+        });
+        for r in results {
+            r?;
+        }
+        self.pos = total as u64;
+        self.next = n;
+        Ok(Some(out))
+    }
+
     /// Moves to `frame`, so that the next read starts there and gives the samples a read from
     /// the start would give.
     ///
@@ -571,7 +670,6 @@ where
         Ok(())
     }
 
-    #[cfg_attr(not(feature = "numpy"), allow(dead_code))]
     pub(crate) fn base_audio_info(&self) -> BaseAudioInfo {
         let ch = self.channels as u16;
         let frames = usize::try_from(self.total.unwrap_or(0)).unwrap_or(usize::MAX);
@@ -588,6 +686,76 @@ where
             ValidatedSampleType::F32.into(),
         )
     }
+}
+
+/// What a thread of [`StreamedMp3File::read_interleaved_parallel`] needs to place its frames.
+#[derive(Clone, Copy)]
+struct RunLayout {
+    spf: usize,
+    ch: usize,
+    lead: usize,
+    skip: usize,
+    total: usize,
+    /// The output frame where the thread's part starts.
+    out_at: usize,
+    mono_stream: bool,
+}
+
+/// Decodes frames `a..b` of `records` into `part`, after the frames before `a` that the decoder
+/// state needs, with the same rules as the serial reader: frames before `lead` only fill the
+/// reservoir, a damaged frame is silence, a mono frame of a stereo stream is on both channels.
+fn decode_run<T: StandardSample>(
+    bytes: &[u8],
+    records: &[FrameRecord],
+    a: usize,
+    b: usize,
+    part: &mut [T],
+    l: RunLayout,
+) -> Result<()> {
+    let mut decoder = Box::new(Decoder::new());
+    let mut scratch = vec![0.0f32; MAX_SAMPLES_PER_FRAME];
+    let preroll = rump3::preroll_frames(records, a);
+    for r in records.get(a - preroll..a).unwrap_or_default() {
+        let _ = decoder.decode_frame(bytes.get(r.offset..).unwrap_or_default(), &mut scratch);
+    }
+    for (k, r) in records.iter().enumerate().take(b).skip(a) {
+        let decoded = decoder.decode_frame(bytes.get(r.offset..).unwrap_or_default(), &mut scratch);
+        if k < l.lead {
+            continue;
+        }
+        match decoded {
+            Ok(f) if f.samples == l.spf && f.channels == l.ch => {},
+            Ok(f) if f.samples == l.spf && f.channels == 1 && l.ch == 2 => upmix(&mut scratch, l.spf),
+            Ok(_) if l.mono_stream => {
+                return Err(Error::Malformed(Box::new(crate::error::Malformed {
+                    format: Some(Format::Mp3),
+                    offset: Some(r.offset as u64),
+                    what: "the stream changes from mono to stereo".into(),
+                    source: None,
+                })));
+            },
+            _ => {
+                if let Some(s) = scratch.get_mut(..l.spf * l.ch) {
+                    s.fill(0.0);
+                }
+            },
+        }
+        // Raw sample positions of this frame, then the part of them in the output.
+        let raw = (k - l.lead) * l.spf;
+        let from = raw.max(l.skip);
+        let to = (raw + l.spf).min(l.skip.saturating_add(l.total));
+        if from >= to {
+            continue;
+        }
+        let src = scratch.get((from - raw) * l.ch..(to - raw) * l.ch).unwrap_or_default();
+        let at = (from - l.skip).saturating_sub(l.out_at) * l.ch;
+        if let Some(dst) = part.get_mut(at..at + src.len()) {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = T::convert_from(s);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Spreads the `spf` mono samples at the start of `scratch` over two interleaved channels.

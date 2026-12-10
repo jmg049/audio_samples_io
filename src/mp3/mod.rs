@@ -29,6 +29,10 @@
 //! the samples after a seek equal those of a read from the start, bit for bit. A streamed reader
 //! keeps a 16-byte index entry for each frame it has passed, so a seek back costs no scan.
 //!
+//! A whole-file read of a file of 512 KiB or more decodes on several threads (at most
+//! [`thread_limit`](crate::thread_limit)), each starting a run of frames with the frames before it
+//! that the decoder needs, so the samples equal those of a decode on one thread, bit for bit.
+//!
 //! A frame that fails to decode becomes silence, so later samples keep their positions. A
 //! stereo stream with mono frames gives each mono frame on both channels; a mono stream that
 //! turns stereo, or a stream that changes sample rate, is an error rather than a remix.
