@@ -111,9 +111,11 @@ impl Backend for WavBackend {
     {
         opts.check_codec(crate::Format::Wav, &[crate::Codec::Pcm, crate::Codec::Float])?;
         let metadata = metadata(opts);
-        with_encoding!(encoding_for::<T>(opts)?, U => {
-            crate::wav::wav_file::write_wav_file_as::<T, U>(file, audio, opts, &metadata)
-        })
+        match opts.get_encoding() {
+            // The audio's own type: the same code path as with no options.
+            None => crate::wav::wav_file::write_wav_file_as::<T, T>(file, audio, opts, &metadata),
+            Some(encoding) => write_file_converted(file, audio, opts, &metadata, encoding),
+        }
     }
 
     fn write_to<T, W>(writer: W, audio: &AudioSamples<'_, T>, opts: &WriteOptions) -> Result<()>
@@ -123,9 +125,11 @@ impl Backend for WavBackend {
     {
         opts.check_codec(crate::Format::Wav, &[crate::Codec::Pcm, crate::Codec::Float])?;
         let metadata = metadata(opts);
-        with_encoding!(encoding_for::<T>(opts)?, U => {
-            crate::wav::wav_file::write_wav_as::<T, U, W>(writer, audio, opts, &metadata)
-        })
+        match opts.get_encoding() {
+            // The audio's own type: the same code path as with no options.
+            None => crate::wav::wav_file::write_wav_as::<T, T, W>(writer, audio, opts, &metadata),
+            Some(encoding) => write_to_converted(writer, audio, opts, &metadata, encoding),
+        }
     }
 
     fn create_stream<T, W>(
@@ -181,6 +185,38 @@ impl Backend for WavBackend {
         }?;
         Ok((interleaved_vec, info))
     }
+}
+
+/// [`Backend::write_file`] storing `encoding`; kept out of line so that the default path compiles
+/// as it does without options.
+#[inline(never)]
+fn write_file_converted<T>(
+    file: &mut File,
+    audio: &AudioSamples<'_, T>,
+    opts: &WriteOptions,
+    metadata: &WavMetadata,
+    encoding: crate::Encoding,
+) -> Result<()>
+where
+    T: StandardSample + 'static,
+{
+    with_encoding!(encoding, U => crate::wav::wav_file::write_wav_file_as::<T, U>(file, audio, opts, metadata))
+}
+
+/// [`Backend::write_to`] storing `encoding`; kept out of line as [`write_file_converted`] is.
+#[inline(never)]
+fn write_to_converted<T, W>(
+    writer: W,
+    audio: &AudioSamples<'_, T>,
+    opts: &WriteOptions,
+    metadata: &WavMetadata,
+    encoding: crate::Encoding,
+) -> Result<()>
+where
+    T: StandardSample + 'static,
+    W: Write,
+{
+    with_encoding!(encoding, U => crate::wav::wav_file::write_wav_as::<T, U, W>(writer, audio, opts, metadata))
 }
 
 /// The samples of a linear PCM or float file whose sample type is `T`, read straight into a
