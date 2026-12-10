@@ -150,6 +150,8 @@ pub enum FormatDetails {
     Aiff(AiffDetails),
     /// Ogg Opus.
     Opus(OpusDetails),
+    /// MP3 (MPEG audio).
+    Mp3(Mp3Details),
 }
 
 /// The WAV header fields beyond [`AudioInfo`].
@@ -198,6 +200,54 @@ pub struct OpusDetails {
     pub output_gain: i16,
     /// The channel mapping family.
     pub mapping_family: u8,
+}
+
+/// The MPEG audio version of an MP3 stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MpegVersion {
+    /// MPEG-1: 32, 44.1 and 48 kHz.
+    Mpeg1,
+    /// MPEG-2 low sampling frequencies: 16, 22.05 and 24 kHz.
+    Mpeg2,
+    /// MPEG-2.5: 8, 11.025 and 12 kHz.
+    Mpeg25,
+}
+
+/// The channel mode of an MP3 stream's first audio frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mp3ChannelMode {
+    /// Two channels coded separately.
+    Stereo,
+    /// Two channels with mid/side or intensity stereo.
+    JointStereo,
+    /// Two independent mono channels.
+    DualChannel,
+    /// One channel.
+    Mono,
+}
+
+/// The MP3 header fields beyond [`AudioInfo`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Mp3Details {
+    /// MPEG version.
+    pub version: MpegVersion,
+    /// Layer: 1, 2 or 3.
+    pub layer: u8,
+    /// Channel mode.
+    pub mode: Mp3ChannelMode,
+    /// Whether the bit rate varies from frame to frame (a Xing or VBRI header says so).
+    pub vbr: bool,
+    /// Samples the encoder added at the start, from the LAME tag or VBRI header.
+    pub encoder_delay: Option<u32>,
+    /// Samples the encoder added at the end, from the LAME tag.
+    pub padding: Option<u32>,
+    /// The LAME tag's encoder field, such as `LAME3.100`.
+    pub encoder: Option<String>,
+    /// Whether reads remove the encoder delay, the decoder delay and the padding, so that they
+    /// give exactly the samples the encoder was given. True when the file records them and
+    /// [`ReadOptions::gapless`](crate::ReadOptions::gapless) is left on.
+    pub gapless: bool,
 }
 
 #[cfg(test)]

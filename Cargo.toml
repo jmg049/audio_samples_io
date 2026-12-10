@@ -10,7 +10,7 @@ description = "A Rust library for audio input and output operations."
 repository = "https://github.com/jmg049/audio_samples_io"
 homepage = "https://github.com/jmg049/audio_samples_io"
 documentation = "https://docs.rs/audio_samples_io"
-keywords = ["audio", "io", "wav", "flac", "opus"]
+keywords = ["audio", "io", "wav", "flac", "mp3"]
 categories = ["multimedia::audio", "multimedia::encoding"]
 # The unit tests in src/ read resources/test.wav and resources/test.flac, so those
 # two files ship with the crate and `cargo test` works from the published package.
@@ -48,6 +48,7 @@ non-empty-slice = "0.6.0"
 non-empty-iter = "0.3.1"
 rayon = { version = "1", optional = true }
 ruopus = { version = "0.1.2", optional = true }
+rump3 = { version = "0.1.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -62,9 +63,10 @@ tempfile = "3"
 [features]
 # WAV, FLAC and AIFF are this crate's own code and always built. Codec crates are features; the
 # default set reads and writes every format this crate has.
-default = ["opus"]
-full = ["opus", "flac-parallel"]
+default = ["opus", "mp3"]
+full = ["opus", "mp3", "flac-parallel"]
 opus = ["dep:ruopus"]
+mp3 = ["dep:rump3"]
 colored = ["dep:colored"]
 simd = ["audio_samples/simd"]
 flac-parallel = ["dep:rayon"]

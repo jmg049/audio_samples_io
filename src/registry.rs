@@ -380,6 +380,7 @@ macro_rules! dispatch {
             builtin [Aiff => $crate::aiff::backend::AiffBackend]
             // Codec crates, each behind its feature.
             feature ["opus", Ogg => $crate::opus::backend::OpusBackend]
+            feature ["mp3", Mp3 => $crate::mp3::backend::Mp3Backend]
         )
     };
     (@arms ($format:expr) ($B:ident) ($body:expr)

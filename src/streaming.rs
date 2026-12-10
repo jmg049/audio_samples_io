@@ -57,6 +57,9 @@ where
     /// A streamed Ogg Opus reader.
     #[cfg(feature = "opus")]
     Opus(crate::opus::StreamedOpusFile<R>),
+    /// A streamed MP3 reader.
+    #[cfg(feature = "mp3")]
+    Mp3(crate::mp3::StreamedMp3File<R>),
 }
 
 /// Runs `$body` with `$r` bound to the reader inside any variant of `StreamedAudioReader`.
@@ -68,6 +71,8 @@ macro_rules! each_reader {
             StreamedAudioReader::Aiff($r) => $body,
             #[cfg(feature = "opus")]
             StreamedAudioReader::Opus($r) => $body,
+            #[cfg(feature = "mp3")]
+            StreamedAudioReader::Mp3($r) => $body,
         }
     };
 }
@@ -119,6 +124,9 @@ where
     /// A streaming Ogg Opus writer.
     #[cfg(feature = "opus")]
     Opus(crate::opus::StreamedOpusWriter<W>),
+    /// A streaming MP3 writer.
+    #[cfg(feature = "mp3")]
+    Mp3(crate::mp3::StreamedMp3Writer<W>),
 }
 
 impl<R> crate::traits::AudioReader for StreamedAudioReader<R>
@@ -156,6 +164,8 @@ macro_rules! each_writer {
             StreamedAudioWriter::Aiff($w) => $body,
             #[cfg(feature = "opus")]
             StreamedAudioWriter::Opus($w) => $body,
+            #[cfg(feature = "mp3")]
+            StreamedAudioWriter::Mp3($w) => $body,
         }
     };
 }

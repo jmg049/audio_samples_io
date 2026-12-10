@@ -112,6 +112,8 @@ pub mod format;
 mod info;
 #[cfg(feature = "opus")]
 pub mod opus;
+#[cfg(feature = "mp3")]
+pub mod mp3;
 mod options;
 #[cfg(feature = "numpy")]
 pub mod python;
@@ -145,9 +147,14 @@ pub use crate::error::{Error, Result};
 pub use crate::fastio::{StreamPlan, StreamReader, set_thread_limit, stream_plan, thread_limit};
 pub use crate::flac::{CompressionLevel, StreamedFlacFile, StreamedFlacWriter};
 pub use crate::format::{Codec, Format, ParseFormatError};
-pub use crate::info::{AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, OpusDetails, WavDetails};
+pub use crate::info::{
+    AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, Mp3ChannelMode, Mp3Details, MpegVersion, OpusDetails,
+    WavDetails,
+};
 #[cfg(feature = "opus")]
 pub use crate::opus::{OpusFile, StreamedOpusFile, StreamedOpusWriter, write_opus};
+#[cfg(feature = "mp3")]
+pub use crate::mp3::{StreamedMp3File, StreamedMp3Writer};
 pub use crate::options::{Bitrate, Encoding, ReadOptions, WriteOptions};
 #[cfg(feature = "numpy")]
 pub use crate::python::read_pyarray;
