@@ -176,12 +176,20 @@ where
         // The length: from the VBR header when it is believable, else by scanning when asked to
         // or when the gapless end needs it.
         let stream_bytes = me.window.end().saturating_sub(audio_start);
+        // No frame of this stream is shorter than one at the lowest bit rate: a count the stream
+        // cannot hold is not believed, so a lying header cannot size an allocation beyond what a
+        // real file of this length needs.
+        let lowest_bps = if first.header.version().is_lsf() && first.header.layer() != rump3::Layer::Layer1 {
+            8_000
+        } else {
+            32_000
+        };
+        let shortest = first.header.frame_len_at(lowest_bps).max(1) as u64;
         let header_frames = vbr
             .as_ref()
             .and_then(|v| v.frames)
             .map(u64::from)
-            // A frame is at least 24 bytes: a count the stream cannot hold is not believed.
-            .filter(|&n| n <= stream_bytes / 24 + 1);
+            .filter(|&n| n <= stream_bytes / shortest + 1);
         let gapless_info = vbr.as_ref().and_then(|v| v.gapless).filter(|_| gapless);
         let frames = match header_frames {
             Some(n) => Some(n),

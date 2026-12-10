@@ -688,6 +688,46 @@ fn opus_seeds() -> Vec<Seed> {
     seeds
 }
 
+#[cfg(feature = "mp3")]
+fn mp3_seeds() -> Vec<Seed> {
+    use audio_samples_io::{Bitrate, Format, WriteOptions};
+    let mut seeds = Vec::new();
+    for (name, channels, rate, frames, bitrate) in [
+        ("mp3 stereo 44k cbr", 2, 44_100, 3000, Bitrate::Constant(64_000)),
+        ("mp3 mono 16k vbr", 1, 16_000, 2000, Bitrate::Quality(0.3)),
+        ("mp3 stereo 8k abr", 2, 8_000, 1500, Bitrate::Average(16_000)),
+    ] {
+        let audio = audio_i16(channels, frames, rate).to_format::<f32>();
+        let mut out = Vec::new();
+        let opts = WriteOptions::new().format(Format::Mp3).bitrate(bitrate);
+        audio_samples_io::write_to(&mut out, &audio, &opts).unwrap();
+        seeds.push(Seed {
+            name: name.into(),
+            ext: "mp3",
+            bytes: out,
+            header_len: 200,
+        });
+    }
+    // Tags around the audio: ID3v2 in front, APEv2 and ID3v1 behind.
+    let mut tagged = b"ID3\x04\x00\x00\x00\x00\x00\x14".to_vec();
+    tagged.extend_from_slice(&[0xFF; 20]);
+    tagged.extend_from_slice(&seeds[0].bytes);
+    tagged.extend_from_slice(b"APETAGEX");
+    tagged.extend_from_slice(&2000u32.to_le_bytes());
+    tagged.extend_from_slice(&32u32.to_le_bytes());
+    tagged.extend_from_slice(&[0u8; 16]);
+    let mut v1 = b"TAG".to_vec();
+    v1.resize(128, b'x');
+    tagged.extend_from_slice(&v1);
+    seeds.push(Seed {
+        name: "mp3 tagged".into(),
+        ext: "mp3",
+        bytes: tagged,
+        header_len: 240,
+    });
+    seeds
+}
+
 // ---------------------------------------------------------------------------------------------
 // Mutations
 // ---------------------------------------------------------------------------------------------
@@ -1045,6 +1085,28 @@ fn opus_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
     });
 }
 
+#[cfg(feature = "mp3")]
+fn mp3_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
+    use audio_samples_io::{AudioReader, ReadOptions, mp3::StreamedMp3File};
+    guard(case, "StreamedMp3File", || {
+        if let Ok(mut s) = StreamedMp3File::new(Cursor::new(bytes)) {
+            drive(&mut s, case, bytes.len(), rng);
+        }
+    });
+    guard(case, "StreamedMp3File raw", || {
+        let opts = ReadOptions::new().gapless(false);
+        if let Ok(mut s) = StreamedMp3File::with_options(Cursor::new(bytes), PathBuf::new(), &opts) {
+            let _ = s.seek(rng.below(100_000) as u64);
+            drive(&mut s, case, bytes.len(), rng);
+        }
+    });
+    guard(case, "mp3 read_from range", || {
+        let a = rng.below(5000) as u64;
+        let opts = ReadOptions::new().frames(a..a + rng.below(5000) as u64 + 1);
+        let _ = audio_samples_io::read_from::<_, i16>(Cursor::new(bytes), &opts);
+    });
+}
+
 // ---------------------------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------------------------
@@ -1088,6 +1150,8 @@ fn all_seeds() -> Vec<(Seed, Specific)> {
     seeds.extend(aiff_seeds().into_iter().map(|s| (s, aiff_specific as Specific)));
     #[cfg(feature = "opus")]
     seeds.extend(opus_seeds().into_iter().map(|s| (s, opus_specific as Specific)));
+    #[cfg(feature = "mp3")]
+    seeds.extend(mp3_seeds().into_iter().map(|s| (s, mp3_specific as Specific)));
     seeds
 }
 
@@ -1503,6 +1567,28 @@ fn writer_fuzz() {
         guard(&case, "write opus", || {
             let bitrate = [0u32, 1, 500, 64_000, u32::MAX][rng.below(5)];
             let _ = audio_samples_io::write_opus(Cursor::new(Vec::new()), &audio.to_format::<f32>(), bitrate);
+        });
+        #[cfg(feature = "mp3")]
+        guard(&case, "write mp3", || {
+            use audio_samples_io::{Bitrate, Format, WriteOptions};
+            let bitrate = [
+                Bitrate::Constant(0),
+                Bitrate::Constant(u32::MAX),
+                Bitrate::Average(1),
+                Bitrate::Quality(f32::NAN),
+                Bitrate::Quality(-1.0),
+                Bitrate::Constant(128_000),
+            ][rng.below(6)];
+            let opts = WriteOptions::new()
+                .format(Format::Mp3)
+                .bitrate(bitrate)
+                .complexity([0u8, 10, 11, 255][rng.below(4)]);
+            let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio.to_format::<f32>(), &opts);
+            let _ = audio_samples_io::write_to(
+                Cursor::new(Vec::new()),
+                &audio.to_format::<i16>(),
+                &WriteOptions::new().format(Format::Mp3),
+            );
         });
         guard(&case, "write wav options", || {
             let opts = audio_samples_io::WriteOptions::new().buffer_bytes([0, 1, 3, 4096][rng.below(4)]);

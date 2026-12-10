@@ -373,12 +373,12 @@ mod lib_tests {
         // Test error for unsupported format
         let mut buffer = Vec::new();
         let cursor = Cursor::new(&mut buffer);
-        let result = write_to(cursor, &sine_samples, &crate::WriteOptions::new().format(crate::Format::Mp3));
+        let result = write_to(cursor, &sine_samples, &crate::WriteOptions::new().format(crate::Format::WavPack));
         assert!(result.is_err(), "Should return error for unsupported format");
 
         let err = result.expect_err("Expected error");
         assert!(matches!(err, Error::Unsupported(_)), "{err}");
-        assert_eq!(err.format(), Some(Format::Mp3));
+        assert_eq!(err.format(), Some(Format::WavPack));
     }
 
     #[test]
@@ -463,11 +463,11 @@ mod lib_tests {
         let sine_samples = sine_wave::<f32>(440.0, Duration::from_secs_f64(0.01), sample_rate, 0.1).unwrap();
 
         // Try to write to unsupported format
-        let result = write(std::env::temp_dir().join("test.mp3"), &sine_samples);
+        let result = write(std::env::temp_dir().join("test.wv"), &sine_samples);
         assert!(result.is_err(), "Should fail for unsupported format");
 
         let err = result.expect_err("Expected error");
         assert!(matches!(err, Error::Unsupported(_)), "{err}");
-        assert!(err.to_string().contains("MP3"), "{err}");
+        assert!(err.to_string().contains("WavPack"), "{err}");
     }
 }

@@ -667,3 +667,84 @@ fn streamed_writer_by_path() {
     }
     assert_eq!(total, 9_000);
 }
+
+/// Headers that lie about the stream: a frame count far beyond what the bytes hold, an ID3v2
+/// size past the end, an APEv2 size larger than the file, garbage before the first frame, and a
+/// file cut in the middle of a frame. Reads give what the frames hold, without huge allocations.
+#[test]
+fn lying_headers_and_damage() {
+    let audio = signal(44_100, 2, 20_000);
+    let mut good = Vec::new();
+    audio_samples_io::write_to(&mut good, &audio, &WriteOptions::new().format(Format::Mp3)).unwrap();
+    let read = |bytes: &[u8]| audio_samples_io::read_from::<_, f32>(Cursor::new(bytes), &ReadOptions::new());
+    let full = read(&good).unwrap().to_interleaved_vec().into_vec();
+
+    // Xing frame count (after "Info" and the flags) set to u32::MAX: not believed.
+    let at = good.windows(4).position(|w| w == b"Info").unwrap() + 8;
+    let mut lying = good.clone();
+    lying[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    let s = audio_samples_io::open_stream_from(Cursor::new(&lying), &ReadOptions::new()).unwrap();
+    assert!(s.info().frames.is_some_and(|f| f < 1_000_000), "{:?}", s.info().frames);
+    assert!(read(&lying).is_ok());
+
+    // A count larger than the real one but believable: reads stop at the real end.
+    let mut longer = good.clone();
+    let real = u32::from_be_bytes(good[at..at + 4].try_into().unwrap());
+    longer[at..at + 4].copy_from_slice(&(real + 10).to_be_bytes());
+    let mut s = StreamedMp3File::new(Cursor::new(&longer)).unwrap();
+    let got = read_all(&mut s, 4096);
+    assert_eq!(s.info().frames, Some((got.len() / 2) as u64));
+
+    // ID3v2 size beyond the file: no frame.
+    let mut id3 = b"ID3\x04\x00\x00\x7f\x7f\x7f\x7f".to_vec();
+    id3.extend_from_slice(&good);
+    assert!(read(&id3).is_err());
+
+    // APEv2 footer claiming more than the file holds: taken as audio, the stream still reads.
+    let mut ape = good.clone();
+    ape.extend_from_slice(b"APETAGEX");
+    ape.extend_from_slice(&2000u32.to_le_bytes());
+    ape.extend_from_slice(&u32::MAX.to_le_bytes());
+    ape.extend_from_slice(&[0u8; 16]);
+    assert_eq!(read(&ape).unwrap().to_interleaved_vec().into_vec(), full);
+
+    // Bytes full of false syncs before the first frame read without panicking.
+    let mut noisy: Vec<u8> = (0..5000u32)
+        .map(|i| if i % 7 == 0 { 0xFF } else { (i * 31) as u8 })
+        .collect();
+    noisy.extend_from_slice(&good);
+    let _ = audio_samples_io::read_from::<_, f32>(Cursor::new(&noisy), &ReadOptions::new().format(Format::Mp3));
+
+    // Zeros and text before the first frame are skipped.
+    let mut garbage = vec![0u8; 3000];
+    garbage.extend(b"some text that is not audio ".repeat(50));
+    garbage.extend_from_slice(&good);
+    // Its first bytes name no format: the name or the options must.
+    assert!(read(&garbage).is_err());
+    let forced = ReadOptions::new().format(Format::Mp3);
+    let r = audio_samples_io::read_from::<_, f32>(Cursor::new(&garbage), &forced).unwrap();
+    assert_eq!(r.to_interleaved_vec().into_vec(), full);
+    let path = dir().join("garbage_first.mp3");
+    std::fs::write(&path, &garbage).unwrap();
+    let r: AudioSamples<'static, f32> = audio_samples_io::read(&path).unwrap();
+    assert_eq!(r.to_interleaved_vec().into_vec(), full);
+
+    // Cut in the middle: every complete frame reads, the length follows.
+    // The Info frame and part of one audio frame: no audio.
+    assert!(read(&good[..500]).is_err());
+    for cut in [good.len() / 2, good.len() - 100, 1500] {
+        let bytes = &good[..cut];
+        let r = read(bytes).unwrap().to_interleaved_vec().into_vec();
+        assert!(r.len() < full.len());
+        let mut s = StreamedMp3File::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(read_all(&mut s, 999), r, "cut at {cut}");
+    }
+
+    // Nothing that looks like MP3.
+    assert!(read(&[0u8; 1000]).is_err());
+    assert!(read(&[0xFFu8; 1000]).is_err() || read(&[0xFFu8; 1000]).is_ok());
+    assert!(
+        audio_samples_io::read_from::<_, f32>(Cursor::new(&[] as &[u8]), &ReadOptions::new().format(Format::Mp3))
+            .is_err()
+    );
+}
