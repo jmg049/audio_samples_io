@@ -10,14 +10,16 @@ use super::writer::{StreamedMp3Writer, write_mp3_to};
 use crate::WriteSeek;
 use crate::error::Result;
 use crate::options::{ReadOptions, WriteOptions};
-use crate::registry::{Backend, Source, read_stream_range};
+use crate::registry::{Backend, Source};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
 
 /// The MP3 backend.
 pub(crate) struct Mp3Backend;
 
 /// The whole file behind `src`, or the range `opts` names. A whole read lists the frames first
-/// when the header gives no length, so the result is allocated once.
+/// when the header gives no length, so the result is allocated once. Samples are kept in the
+/// file's interleaved order (a column-major array, as WAV reads give), which saves a pass over
+/// them.
 fn read_file<T>(src: Source<'_>, opts: &ReadOptions) -> Result<(AudioSamples<'static, T>, StreamedMp3File<File>)>
 where
     T: StandardSample + 'static,
@@ -25,7 +27,38 @@ where
     let (start, end) = opts.range().unwrap_or((0, None));
     let whole = opts.range().is_none();
     let mut stream = StreamedMp3File::open(src.file, src.path.to_path_buf(), opts.is_gapless(), whole)?;
-    let audio = read_stream_range(&mut stream, start, end)?;
+    let total = crate::AudioReader::info(&stream).frames;
+    let end = match (end, total) {
+        (Some(e), Some(t)) => Some(e.min(t)),
+        (e, t) => e.or(t),
+    };
+    if let Some(e) = end
+        && start >= e
+    {
+        return Err(crate::Error::invalid_input(format!(
+            "frames {start}..{e} hold no frame of this file"
+        )));
+    }
+    if start > 0 {
+        crate::AudioReader::seek(&mut stream, start)?;
+    }
+    let samples = stream.read_interleaved::<T>(end.map(|e| e - start))?;
+    let channels = crate::AudioReader::info(&stream).channels;
+    let rate = crate::AudioReader::info(&stream).sample_rate;
+    let frames = samples.len() / channels.get() as usize;
+    if frames == 0 {
+        return Err(crate::Error::invalid_input(format!(
+            "frame {start} is at or past the end"
+        )));
+    }
+    let audio = if channels.get() == 1 {
+        AudioSamples::new_mono(ndarray::Array1::from_vec(samples), rate)?
+    } else {
+        use ndarray::ShapeBuilder;
+        let array = ndarray::Array2::from_shape_vec((channels.get() as usize, frames).f(), samples)
+            .map_err(|e| crate::Error::malformed(Some(crate::Format::Mp3), format!("buffer shape: {e}")))?;
+        AudioSamples::new_multi_channel(array, rate)?
+    };
     Ok((audio, stream))
 }
 

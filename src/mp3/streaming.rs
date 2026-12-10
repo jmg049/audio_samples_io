@@ -474,6 +474,43 @@ where
         Ok(done)
     }
 
+    /// Decodes up to `max` frames (all that are left with `None`) from the position into one
+    /// interleaved vector, converted to `T`, and moves the position past them. Memory is reserved
+    /// once where the length is known, and each frame is converted in order with no scatter.
+    pub(crate) fn read_interleaved<T: StandardSample>(&mut self, max: Option<u64>) -> Result<Vec<T>> {
+        let left = match (self.total, max) {
+            (Some(t), Some(m)) => Some(t.saturating_sub(self.pos).min(m)),
+            (Some(t), None) => Some(t.saturating_sub(self.pos)),
+            (None, m) => m,
+        };
+        let ch = self.channels;
+        let mut out: Vec<T> = Vec::new();
+        if let Some(n) = left.and_then(|n| usize::try_from(n).ok()) {
+            out.reserve_exact(n.saturating_mul(ch));
+        }
+        let mut wanted = left.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        while wanted > 0 {
+            if self.scratch_at == self.scratch_len && !self.fill_scratch()? {
+                break;
+            }
+            let take = wanted.min(self.scratch_len - self.scratch_at);
+            let src = self
+                .scratch
+                .get(self.scratch_at * ch..(self.scratch_at + take) * ch)
+                .unwrap_or_default();
+            out.extend(src.iter().map(|&s| T::convert_from(s)));
+            self.scratch_at += take;
+            wanted -= take;
+        }
+        let done = (out.len() / ch) as u64;
+        // The loop stops early only at the end of the stream.
+        if wanted > 0 {
+            self.set_total(self.pos + done);
+        }
+        self.pos += done;
+        Ok(out)
+    }
+
     /// Moves to `frame`, so that the next read starts there and gives the samples a read from
     /// the start would give.
     ///

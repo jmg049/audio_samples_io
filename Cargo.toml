@@ -92,6 +92,11 @@ harness = false
 name = "streamed_read"
 harness = false
 
+[[bench]]
+name = "mp3_rw"
+harness = false
+required-features = ["mp3"]
+
 [[bin]]
 name = "benchmark_reporter"
 path = "src/bin/benchmark_reporter.rs"
