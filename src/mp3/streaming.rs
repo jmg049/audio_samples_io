@@ -75,7 +75,8 @@ where
     scratch: Vec<f32>,
     scratch_at: usize,
     scratch_len: usize,
-    info: AudioInfo,
+    /// Boxed to keep `StreamedAudioReader` no larger than its other variants.
+    info: Box<AudioInfo>,
 }
 
 impl<R> std::fmt::Debug for StreamedMp3File<R>
@@ -161,7 +162,7 @@ where
             scratch: vec![0.0; MAX_SAMPLES_PER_FRAME],
             scratch_at: 0,
             scratch_len: 0,
-            info: placeholder_info(),
+            info: Box::new(placeholder_info()),
         };
         // The first audio frames: their channel count and the frames the decoder drops.
         let mut audio_header = first.header;
@@ -216,7 +217,7 @@ where
         if me.scan_done {
             me.on_scan_end();
         }
-        me.info = me.build_info(&audio_header, vbr.as_ref(), audio_start);
+        me.info = Box::new(me.build_info(&audio_header, vbr.as_ref(), audio_start));
         Ok(me)
     }
 
