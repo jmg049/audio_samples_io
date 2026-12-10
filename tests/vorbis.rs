@@ -299,6 +299,13 @@ fn bitrate_options_change_the_size() {
     let mut sink = Vec::new();
     let err = audio_samples_io::write_to(&mut sink, &audio, &vorbis().bitrate(Bitrate::Quality(1.5))).unwrap_err();
     assert!(matches!(err, audio_samples_io::Error::InvalidInput(_)), "{err}");
+    // Complexity is passed on: below 5 the encoder takes the first exact residue class.
+    let fast = encode(&audio, &vorbis().complexity(0));
+    let read: AudioSamples<'static, f32> = audio_samples_io::read_from(Cursor::new(&fast), &ReadOptions::new()).unwrap();
+    assert_eq!(read.samples_per_channel().get(), 88_200);
+    assert_ne!(fast, encode(&audio, &vorbis()));
+    let err = audio_samples_io::write_to(&mut sink, &audio, &vorbis().complexity(11)).unwrap_err();
+    assert!(matches!(err, audio_samples_io::Error::InvalidInput(_)), "{err}");
 }
 
 #[test]

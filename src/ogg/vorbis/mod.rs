@@ -188,8 +188,14 @@ pub(crate) fn encoder_options(opts: &WriteOptions) -> Result<EncoderOptions> {
             maximum: Some(b),
         },
     };
+    let complexity = match opts.get_complexity() {
+        None => EncoderOptions::default().complexity,
+        Some(c @ 0..=10) => c,
+        Some(c) => return Err(Error::invalid_input(format!("complexity {c} is not in 0 to 10"))),
+    };
     Ok(EncoderOptions {
         rate,
+        complexity,
         ..EncoderOptions::default()
     })
 }
@@ -197,8 +203,8 @@ pub(crate) fn encoder_options(opts: &WriteOptions) -> Result<EncoderOptions> {
 /// Frames encoded per call of the encoder by [`write_vorbis`].
 const BLOCK_FRAMES: usize = 1 << 16;
 
-/// Writes `audio` to `writer` as an Ogg Vorbis stream, with the encoder settings in `opts`
-/// (only its bit rate is used).
+/// Writes `audio` to `writer` as an Ogg Vorbis stream, with the encoder settings in `opts` (its
+/// bit rate and complexity).
 ///
 /// A read of the stream gives back exactly `audio`'s number of frames, at its rate.
 ///
