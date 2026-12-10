@@ -387,6 +387,42 @@ fn empty_and_tiny_streams() {
 }
 
 #[test]
+fn threaded_whole_reads_equal_one_thread() {
+    // Noise at the best quality, long enough to be split across threads (over 512 KiB).
+    let frames = 12 * 48_000;
+    let mut x = 0x1234_5678u32;
+    let planar: Vec<f32> = (0..2 * frames)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32 - 0.5) * 0.8
+        })
+        .collect();
+    let audio = AudioSamples::new_multi_channel(
+        ndarray::Array2::from_shape_vec((2, frames), planar).unwrap(),
+        NonZeroU32::new(48_000).unwrap(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.ogg");
+    audio_samples_io::write_with(&path, &audio, &WriteOptions::new().codec(Codec::Vorbis).bitrate(Bitrate::Quality(1.0)))
+        .unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 600_000);
+    audio_samples_io::set_thread_limit(std::num::NonZeroUsize::new(4));
+    let threaded: AudioSamples<'static, f32> = audio_samples_io::read(&path).unwrap();
+    audio_samples_io::set_thread_limit(std::num::NonZeroUsize::new(1));
+    let single: AudioSamples<'static, f32> = audio_samples_io::read(&path).unwrap();
+    audio_samples_io::set_thread_limit(None);
+    // And a streamed read, which never uses threads.
+    let streamed: AudioSamples<'static, f32> =
+        audio_samples_io::read_from(Cursor::new(std::fs::read(&path).unwrap()), &ReadOptions::new()).unwrap();
+    assert_eq!(threaded.samples_per_channel().get(), frames);
+    assert!(threaded.as_slice().unwrap() == single.as_slice().unwrap());
+    assert!(threaded.as_slice().unwrap() == streamed.as_slice().unwrap());
+}
+
+#[test]
 #[ignore = "writes files for manual comparison"]
 fn dump_files() {
     let dir = std::env::var("VORBIS_DUMP").unwrap();

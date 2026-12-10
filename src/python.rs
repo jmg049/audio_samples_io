@@ -896,4 +896,17 @@ mod tests {
             assert!(result.is_err());
         });
     }
+
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "vorbis"))]
+    fn interleaved_reads_vorbis() {
+        let path = std::path::Path::new("resources/libvorbis_stereo_44100.ogg");
+        let expected = crate::read::<_, f32>(path).expect("read").to_interleaved_vec().into_vec();
+        let (samples, info) = read_interleaved_with_info::<_, f32>(path).expect("read");
+        assert_eq!(samples.into_vec(), expected);
+        assert_eq!(expected.len(), 2 * 66_150);
+        assert_eq!(info.sample_rate.get(), 44_100);
+        assert_eq!(info.channels, 2);
+        assert_eq!(info.file_type, crate::Format::Ogg);
+    }
 }

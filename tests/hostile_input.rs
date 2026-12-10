@@ -1135,15 +1135,64 @@ fn mp3_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
     });
 }
 
+/// The Ogg page CRC (polynomial 0x04C11DB7, not reflected), bit by bit.
+#[cfg(feature = "vorbis")]
+fn ogg_crc(data: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for &b in data {
+        crc ^= u32::from(b) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04C1_1DB7 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+/// `bytes` with the CRC of every page whose header and body are still in bounds recomputed, so a
+/// corruption reaches the page and packet logic instead of failing the CRC.
+#[cfg(feature = "vorbis")]
+fn fix_ogg_crcs(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 0;
+    while at + 27 <= out.len() {
+        if &out[at..at + 4] != b"OggS" {
+            at += 1;
+            continue;
+        }
+        let nseg = out[at + 26] as usize;
+        if at + 27 + nseg > out.len() {
+            break;
+        }
+        let body: usize = out[at + 27..at + 27 + nseg].iter().map(|&v| v as usize).sum();
+        let end = at + 27 + nseg + body;
+        if end > out.len() {
+            break;
+        }
+        out[at + 22..at + 26].copy_from_slice(&[0; 4]);
+        let crc = ogg_crc(&out[at..end]);
+        out[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
+        at = end;
+    }
+    out
+}
+
 #[cfg(feature = "vorbis")]
 fn vorbis_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
     use audio_samples_io::{AudioReader, StreamedVorbisFile};
-    guard(case, "StreamedVorbisFile", || {
-        if let Ok(mut s) = StreamedVorbisFile::new(Cursor::new(bytes)) {
-            let _ = s.info();
-            let _ = s.comments().count();
-            drive(&mut s, case, bytes.len(), rng);
-        }
+    // As mutated (most corruptions fail a page CRC), and with the CRCs made valid again, so the
+    // corruption reaches the Vorbis headers, packets and granule positions.
+    let fixed = fix_ogg_crcs(bytes);
+    for (entry, data) in [("StreamedVorbisFile", bytes), ("StreamedVorbisFile, CRCs fixed", &fixed[..])] {
+        guard(case, entry, || {
+            if let Ok(mut s) = StreamedVorbisFile::new(Cursor::new(data)) {
+                let _ = s.info();
+                let _ = s.comments().count();
+                drive(&mut s, case, data.len(), rng);
+            }
+        });
+    }
+    guard(case, "read_from, CRCs fixed", || {
+        let _ = audio_samples_io::read_from::<_, f32>(Cursor::new(&fixed[..]), &audio_samples_io::ReadOptions::new());
     });
 }
 
