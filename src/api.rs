@@ -159,10 +159,10 @@ where
 ///
 /// WAV and AIFF store the audio's own sample type; FLAC stores 16 bits for `i16` audio and 24
 /// bits otherwise; Opus encodes at 64 kb/s and takes audio at 8, 12, 16, 24 or 48 kHz with one or
-/// two channels (other audio is an error, not resampled); MP3 encodes at 128 kb/s (64 kb/s mono,
-/// half these below 32 kHz) and takes one or two channels at the nine MPEG sample rates.
-/// [`write_with`] changes any of these. An
-/// existing file is replaced.
+/// two channels (other audio is an error, not resampled); Ogg files are Opus unless
+/// [`WriteOptions::codec`] asks for Vorbis; MP3 encodes at 128 kb/s (64 kb/s mono, half these
+/// below 32 kHz) and takes one or two channels at the nine MPEG sample rates. [`write_with`]
+/// changes any of these. An existing file is replaced.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -298,7 +298,7 @@ pub fn open_stream_from<R: ReadSeek>(mut reader: R, opts: &ReadOptions) -> Resul
 
 /// Creates a file for streamed writing of `channels` channels at `sample_rate` Hz, in the format
 /// the path's extension names, storing samples of type `T` (FLAC: 16 bits for `i16`, 24
-/// otherwise; Opus always encodes from `f32`).
+/// otherwise; Opus and Vorbis always encode from `f32`).
 ///
 /// The writer implements [`AudioWriter`](crate::AudioWriter): `write` blocks of frames, then
 /// `finish`, which completes the header.

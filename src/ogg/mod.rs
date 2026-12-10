@@ -4,8 +4,8 @@
 //! An Ogg file is a sequence of pages, each with a CRC, carrying the packets of one or more
 //! logical streams. This module holds the page layer: page parsing with CRC checks and resync
 //! after damage, packet assembly across pages, a page writer, and the Vorbis mapping on top of
-//! them ([`vorbis`]): granule positions for exact lengths, bisection seeking, chained streams.
-//! Ogg Opus is read and written through `ruopus`'s own Ogg layer ([`crate::opus`]).
+//! them (the `vorbis` module): granule positions for exact lengths, bisection seeking, chained streams.
+//! Ogg Opus is read and written through `ruopus`'s own Ogg layer (the `opus` module).
 //!
 //! Reading picks the codec from the first packet of each logical stream at the start of the file,
 //! so [`read`](crate::read) opens Ogg Opus and Ogg Vorbis alike whatever the extension. Writing

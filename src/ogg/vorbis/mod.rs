@@ -15,13 +15,13 @@
 //! # Sample type and channels
 //!
 //! Vorbis decodes to `f32`; reads as another type convert each sample. Channels come out in
-//! WAVE order with their [`ChannelLayout`](crate::ChannelLayout) for 1 to 8 channels; files with
+//! WAVE order with their [`ChannelLayout`] for 1 to 8 channels; files with
 //! more channels keep their stored order and have no layout. Writing takes WAVE order and stores
 //! Vorbis order.
 //!
 //! # Writing
 //!
-//! The rate is [`Bitrate`](crate::Bitrate): `Quality(q)` maps 0 to 1 onto Vorbis quality -1 to
+//! The rate is [`Bitrate`]: `Quality(q)` maps 0 to 1 onto Vorbis quality -1 to
 //! 10 (`oggenc -q`), `Average(b)` targets `b` bits per second, and `Constant(b)` targets `b`
 //! with `b` as a hard ceiling. Without a bit rate the encoder's default, quality 5 (about
 //! 160 kb/s for stereo music), is used. Any sample rate and 1 to 255 channels are accepted. The
