@@ -108,3 +108,11 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# Tests decode many thousands of files, which takes far too long unoptimised. Overflow checks and
+# debug assertions stay on.
+[profile.test]
+opt-level = 1
+
+[profile.test.package."*"]
+opt-level = 3
