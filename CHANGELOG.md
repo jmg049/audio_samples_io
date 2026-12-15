@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 0.5.0
+
+Requires audio_samples 4.0.
 
 ### Changed (breaking)
 
