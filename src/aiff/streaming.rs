@@ -15,11 +15,9 @@ use audio_samples::{AudioSamples, traits::StandardSample};
 
 use crate::{
     ReadSeek,
-    aiff::aiff_file::{
-        SoundEncoding, be_u16, be_u32, check_frame_size, decode_sample_be, resolve_encoding,
-    },
+    aiff::aiff_file::{SoundEncoding, be_u16, be_u32, check_frame_size, decode_sample_be, resolve_encoding},
     aiff::extended::decode_extended,
-    error::{Error, Result, ErrorPosition, bytes_at},
+    error::{Error, ErrorPosition, Result, bytes_at},
     fastio::{extend_header, read_whole_frames},
     types::ValidatedSampleType,
 };
@@ -224,9 +222,8 @@ fn parse_aiff_header<R: std::io::Read>(reader: &mut R) -> Result<AiffHeaderParse
             "COMM declares zero channels",
         ));
     }
-    let sample_rate = NonZeroU32::new(rate.round() as u32).ok_or_else(|| {
-        Error::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz"))
-    })?;
+    let sample_rate = NonZeroU32::new(rate.round() as u32)
+        .ok_or_else(|| Error::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz")))?;
 
     let (encoding, sample_type) = resolve_encoding(&compression, bits_per_sample)?;
     check_frame_size(channels, sample_type, sample_rate)?;
@@ -456,11 +453,7 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
     ///
     /// Returns an error if the buffer's channel count or sample rate differs from the
     /// file's (nothing is read), or if reading fails.
-    pub fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frame_count: NonZeroUsize,
-    ) -> Result<usize>
+    pub fn read_frames_into<T>(&mut self, buffer: &mut AudioSamples<'_, T>, frame_count: NonZeroUsize) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -503,8 +496,8 @@ impl<R: std::io::Read> StreamedAiffFile<R> {
                 }
             }
         };
-        let frames = NonZeroUsize::new(frames_read)
-            .ok_or_else(|| Error::corrupted_data_simple("Read failed", "no frames"))?;
+        let frames =
+            NonZeroUsize::new(frames_read).ok_or_else(|| Error::corrupted_data_simple("Read failed", "no frames"))?;
         match crate::traits::planar_slice_for(buffer, frames) {
             Some(out) => decode(out),
             None => {

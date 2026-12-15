@@ -5,14 +5,14 @@ use std::io::{BufReader, BufWriter, Read, Write};
 
 use audio_samples::{AudioSamples, traits::StandardSample};
 
+use crate::WriteSeek;
 use crate::error::Result;
+use crate::options::{Bitrate, ReadOptions, WriteOptions};
 use crate::opus::{DEFAULT_BITRATE, OpusFile, StreamedOpusFile, StreamedOpusWriter, write_opus};
+use crate::registry::read_stream_range;
 use crate::registry::{Backend, Source};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
 use crate::traits::AudioFileRead;
-use crate::options::{Bitrate, ReadOptions, WriteOptions};
-use crate::registry::read_stream_range;
-use crate::WriteSeek;
 
 /// The Ogg Opus backend.
 pub(crate) struct OpusBackend;

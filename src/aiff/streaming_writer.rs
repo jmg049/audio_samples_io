@@ -100,12 +100,7 @@ where
     ///
     /// Returns an error if `channels` or `sample_rate` is zero, or if the header cannot be
     /// written.
-    pub fn new(
-        mut writer: W,
-        channels: u16,
-        sample_rate: u32,
-        sample_type: ValidatedSampleType,
-    ) -> Result<Self> {
+    pub fn new(mut writer: W, channels: u16, sample_rate: u32, sample_type: ValidatedSampleType) -> Result<Self> {
         if channels == 0 {
             return Err(Error::corrupted_data_simple(
                 "Invalid channel count",

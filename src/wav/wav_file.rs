@@ -20,11 +20,9 @@ use non_empty_slice::NonEmptyVec;
 
 use crate::{
     MAX_MMAP_SIZE,
-    error::{Error, Result, ErrorPosition, bytes_at},
+    error::{Error, ErrorPosition, Result, bytes_at},
     traits::{AudioFile, AudioFileRead},
-    types::{
-        AudioDataSource, BaseAudioInfo, ValidatedSampleType, WriteOptions, channel_frame_view,
-    },
+    types::{AudioDataSource, BaseAudioInfo, ValidatedSampleType, WriteOptions, channel_frame_view},
     wav::{
         Companding, FormatCode,
         bext::BextChunk,
@@ -527,9 +525,7 @@ pub(crate) enum WavEncoding {
 /// [`parse_wav_header_streaming`], and how the samples are stored. The sample count is that of the
 /// decoded samples for companded and ADPCM data.
 #[deny(clippy::indexing_slicing)]
-pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
-    reader: &mut R,
-) -> Result<WavHeader> {
+pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(reader: &mut R) -> Result<WavHeader> {
     use crate::wav::chunks::RIFF_CHUNK;
 
     // ---- RIFF + WAVE header (12 bytes) ----
@@ -607,9 +603,7 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
             reader.read_exact(&mut ds64_buf).map_err(Error::from)?;
             ds64_data_size = Some(u64::from_le_bytes(bytes_at(&ds64_buf, 8, "ds64 data size")?));
             let remaining = padded - ds64_buf.len();
-            reader
-                .seek(SeekFrom::Current(remaining as i64))
-                .map_err(Error::from)?;
+            reader.seek(SeekFrom::Current(remaining as i64)).map_err(Error::from)?;
         } else if id == b"data" {
             // Current stream position is now at the first byte of audio data.
             let offset = reader.stream_position().map_err(Error::from)?;
@@ -637,9 +631,7 @@ pub(crate) fn parse_wav_header_encoded<R: Read + Seek>(
             break; // we have everything we need
         } else {
             // Skip this chunk (including any padding byte).
-            reader
-                .seek(SeekFrom::Current(padded as i64))
-                .map_err(Error::from)?;
+            reader.seek(SeekFrom::Current(padded as i64)).map_err(Error::from)?;
         }
     }
 
@@ -1040,8 +1032,7 @@ where
     W: Write,
 {
     let sample_type = get_sample_type::<T>();
-    let format_code =
-        sample_type_to_format(sample_type).ok_or(Error::from(WavError::UnsupportedSampleType))?;
+    let format_code = sample_type_to_format(sample_type).ok_or(Error::from(WavError::UnsupportedSampleType))?;
     let bits_per_sample = T::BITS as u16;
     let bytes_per_sample = T::BYTES as u16;
     let (block_align, byte_rate) =
@@ -1081,8 +1072,7 @@ where
     W: Write,
 {
     let sample_type = get_sample_type::<T>();
-    let format_code =
-        sample_type_to_format(sample_type).ok_or(Error::from(WavError::UnsupportedSampleType))?;
+    let format_code = sample_type_to_format(sample_type).ok_or(Error::from(WavError::UnsupportedSampleType))?;
     let bits_per_sample = T::BITS as u16;
     let bytes_per_sample = T::BYTES as u16;
     let (block_align, byte_rate) =
@@ -1149,11 +1139,7 @@ where
 
 /// The header of a WAV file of `len` bytes from `prefix`, its first bytes, and where its samples
 /// start. A header longer than the prefix is read on from `file` with positioned reads.
-pub(crate) fn wav_header_from(
-    prefix: &[u8],
-    file: &File,
-    len: u64,
-) -> Result<WavHeader> {
+pub(crate) fn wav_header_from(prefix: &[u8], file: &File, len: u64) -> Result<WavHeader> {
     parse_wav_header_encoded(&mut crate::registry::PrefixedReader::new(file, prefix, len))
 }
 
@@ -1196,7 +1182,10 @@ where
                     "frames {start}..{end} hold no frame of a file of {frames} frames"
                 ))));
             }
-            let sample_bytes = ValidatedSampleType::try_from(info.sample_type).ok()?.bytes_per_sample().get() as u64;
+            let sample_bytes = ValidatedSampleType::try_from(info.sample_type)
+                .ok()?
+                .bytes_per_sample()
+                .get() as u64;
             let frame_bytes = sample_bytes * channels as u64;
             (
                 offset + start * frame_bytes,
@@ -1222,7 +1211,9 @@ where
     // SAFETY: every sample of the first `total` was just written.
     unsafe { samples.set_len(total) };
     if channels == 1 {
-        AudioSamples::new_mono(Array1::from_vec(samples), info.sample_rate).ok().map(Ok)
+        AudioSamples::new_mono(Array1::from_vec(samples), info.sample_rate)
+            .ok()
+            .map(Ok)
     } else {
         let array = Array2::from_shape_vec((channels, total / channels).f(), samples).ok()?;
         AudioSamples::new_multi_channel(array, info.sample_rate).ok().map(Ok)
@@ -1475,8 +1466,7 @@ mod wav_tests {
     #[test]
     fn test_wav_fmt_chunk() {
         let wav_path = Path::new("resources/test.wav");
-        let wav_file =
-            WavFile::open(wav_path).expect("Failed to open test WAV file");
+        let wav_file = WavFile::open(wav_path).expect("Failed to open test WAV file");
         let fmt_chunk = wav_file.fmt_chunk();
         assert_eq!(fmt_chunk.format_code(), FormatCode::Pcm, "Format code mismatch");
         assert_eq!(fmt_chunk.sample_rate(), 44100, "Sample rate mismatch");
@@ -1486,8 +1476,7 @@ mod wav_tests {
     #[test]
     fn test_wav_data_chunk() {
         let wav_path = Path::new("resources/test.wav");
-        let wav_file =
-            WavFile::open(wav_path).expect("Failed to open test WAV file");
+        let wav_file = WavFile::open(wav_path).expect("Failed to open test WAV file");
 
         let audio = wav_file.read::<i16>();
         assert!(audio.is_ok(), "Failed to read audio samples from DATA chunk");
@@ -1496,8 +1485,7 @@ mod wav_tests {
     #[test]
     fn test_wav_properties() {
         let wav_path = Path::new("resources/test.wav");
-        let wav_file =
-            WavFile::open(wav_path).expect("Failed to open test WAV file");
+        let wav_file = WavFile::open(wav_path).expect("Failed to open test WAV file");
 
         let base_info = crate::info(wav_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100), "Sample rate mismatch");
@@ -1546,8 +1534,7 @@ mod wav_tests {
         assert!(metadata.len() > 44, "WAV file too small"); // At least header size
 
         // Read back and verify
-        let wav_file =
-            WavFile::open(&output_path).expect("Failed to open written WAV file");
+        let wav_file = WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100));
@@ -1584,8 +1571,7 @@ mod wav_tests {
         .expect("Failed to write WAV file");
 
         // Read back and verify
-        let wav_file =
-            WavFile::open(&output_path).expect("Failed to open written WAV file");
+        let wav_file = WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(48000));
@@ -1621,8 +1607,7 @@ mod wav_tests {
         )
         .expect("Failed to write I24 WAV file");
 
-        let wav_file = WavFile::open(&output_path)
-            .expect("Failed to reopen written WAV file");
+        let wav_file = WavFile::open(&output_path).expect("Failed to reopen written WAV file");
         let read_samples = wav_file.read::<I24>().expect("Failed to read I24 samples");
 
         assert_eq!(
@@ -1666,8 +1651,7 @@ mod wav_tests {
         .expect("Failed to write stereo WAV file");
 
         // Read back and verify
-        let wav_file =
-            WavFile::open(&output_path).expect("Failed to open written WAV file");
+        let wav_file = WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.sample_rate, sample_rate!(44100));
@@ -1703,8 +1687,7 @@ mod wav_tests {
         .expect("Failed to write converted WAV file");
 
         // Verify it's written as i16 PCM
-        let wav_file =
-            WavFile::open(&output_path).expect("Failed to open written WAV file");
+        let wav_file = WavFile::open(&output_path).expect("Failed to open written WAV file");
 
         let base_info = crate::info(&output_path).expect("Failed to get base info");
         assert_eq!(base_info.bits_per_sample, Some(16));
@@ -1748,8 +1731,7 @@ mod wav_tests {
                     .expect("Failed to write WAV file");
 
                     // Validate WAV structure
-                    let wav_file = WavFile::open(&output_path)
-                        .expect("Failed to open WAV file");
+                    let wav_file = WavFile::open(&output_path).expect("Failed to open WAV file");
                     let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
 
@@ -1773,8 +1755,7 @@ mod wav_tests {
                     .expect("Failed to write WAV file");
 
                     // Validate WAV structure
-                    let wav_file = WavFile::open(&output_path)
-                        .expect("Failed to open WAV file");
+                    let wav_file = WavFile::open(&output_path).expect("Failed to open WAV file");
                     let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
 
@@ -1797,8 +1778,7 @@ mod wav_tests {
                     .expect("Failed to write WAV file");
 
                     // Validate WAV structure
-                    let wav_file = WavFile::open(&output_path)
-                        .expect("Failed to open WAV file");
+                    let wav_file = WavFile::open(&output_path).expect("Failed to open WAV file");
                     let base_info = crate::info(&output_path).expect("Failed to get WAV base info");
                     let fmt_chunk = wav_file.fmt_chunk();
 

@@ -12,8 +12,8 @@
     reason = "tests may panic on a failed check"
 )]
 
+use audio_samples_io::WavFile;
 use audio_samples_io::traits::{AudioFile, AudioFileRead};
-use audio_samples_io::{WavFile};
 
 fn temp_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
@@ -182,18 +182,33 @@ fn precomputed_size_and_header_match_written_file() {
 
     let mono_i16 = AudioSamples::<i16>::zeros_mono(nzu!(101), sr);
     let mut b = Vec::new();
-    write_to(std::io::Cursor::new(&mut b), &mono_i16, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
+    write_to(
+        std::io::Cursor::new(&mut b),
+        &mono_i16,
+        &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+    )
+    .unwrap();
     cases.push(("mono_i16", b, 1, ValidatedSampleType::I16, 101));
 
     let stereo_f32 = AudioSamples::<f32>::zeros_multi(audio_samples::channels!(2), nzu!(64), sr);
     let mut b = Vec::new();
-    write_to(std::io::Cursor::new(&mut b), &stereo_f32, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
+    write_to(
+        std::io::Cursor::new(&mut b),
+        &stereo_f32,
+        &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+    )
+    .unwrap();
     cases.push(("stereo_f32", b, 2, ValidatedSampleType::F32, 64));
 
     // f64 mono → extensible fmt chunk path.
     let mono_f64 = AudioSamples::<f64>::zeros_mono(nzu!(50), sr);
     let mut b = Vec::new();
-    write_to(std::io::Cursor::new(&mut b), &mono_f64, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
+    write_to(
+        std::io::Cursor::new(&mut b),
+        &mono_f64,
+        &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+    )
+    .unwrap();
     cases.push(("mono_f64_ext", b, 1, ValidatedSampleType::F64, 50));
 
     for (label, written, ch, st, frames) in cases {

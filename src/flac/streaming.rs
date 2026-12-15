@@ -527,11 +527,7 @@ impl<R: std::io::Read> StreamedFlacFile<R> {
     ///
     /// Returns an error if the buffer's channel count or sample rate differs from the
     /// file's (nothing is decoded), or if decoding fails.
-    pub fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frame_count: NonZeroUsize,
-    ) -> Result<usize>
+    pub fn read_frames_into<T>(&mut self, buffer: &mut AudioSamples<'_, T>, frame_count: NonZeroUsize) -> Result<usize>
     where
         T: StandardSample + ConvertTo<T> + ConvertFrom<T> + 'static,
     {
@@ -588,9 +584,7 @@ impl<R: ReadSeek> StreamedFlacFile<R> {
         .max(64 * 1024);
         let found = loop {
             let len = window.min(audio_len);
-            self.reader
-                .seek(SeekFrom::Start(end - len))
-                .map_err(Error::from)?;
+            self.reader.seek(SeekFrom::Start(end - len)).map_err(Error::from)?;
             let mut tail = vec![0u8; len as usize];
             let n = read_full(&mut self.reader, &mut tail).map_err(Error::from)?;
             let found = samples_from_last_frame(&tail[..n], &self.stream_info);
@@ -805,7 +799,12 @@ crate::traits::impl_audio_reader!(StreamedFlacFile, audio_info);
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::File, io::BufReader, num::{NonZeroU32, NonZeroUsize}, time::Duration};
+    use std::{
+        fs::File,
+        io::BufReader,
+        num::{NonZeroU32, NonZeroUsize},
+        time::Duration,
+    };
 
     use audio_samples::{AudioSamples, nzu, sample_rate, sine_wave};
 

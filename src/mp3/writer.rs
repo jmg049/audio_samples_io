@@ -242,14 +242,6 @@ where
     }
 }
 
-impl<W> StreamedMp3Writer<W>
-where
-    W: Write + Seek,
-{
-}
+impl<W> StreamedMp3Writer<W> where W: Write + Seek {}
 
-impl<W> StreamedMp3Writer<W>
-where
-    W: Write + Seek,
-{
-}
+impl<W> StreamedMp3Writer<W> where W: Write + Seek {}

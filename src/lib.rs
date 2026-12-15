@@ -45,11 +45,11 @@
 //! | Inspect a file without decoding it | [`info()`], [`info_with`]: an [`AudioInfo`] |
 //! | Stream from a file or source | [`open_stream`], [`open_stream_with`], [`open_stream_from`]: an [`AudioReader`] |
 //! | Stream to a file or destination | [`create_stream`], [`create_stream_with`], [`create_stream_to`]: an [`AudioWriter`] |
+#![cfg_attr(feature = "resampling", doc = r#" | Read and resample | [`read_and_resample`] |"#)]
 #![cfg_attr(
-    feature = "resampling",
-    doc = r#" | Read and resample | [`read_and_resample`] |"#
+    not(feature = "resampling"),
+    doc = r#" | Read and resample | `read_and_resample` (`resampling` feature) |"#
 )]
-#![cfg_attr(not(feature = "resampling"), doc = r#" | Read and resample | `read_and_resample` (`resampling` feature) |"#)]
 //! | Limit the threads of large reads and writes | [`set_thread_limit`], [`thread_limit`] |
 //!
 //! Each format's own types (for example [`wav::StreamedWavFile`] or [`flac::StreamedFlacWriter`])
@@ -98,7 +98,6 @@
 //! | `simd` | The `simd` feature of `audio_samples` |
 //! | `colored` | Coloured `Display` output for [`BaseAudioInfo`] |
 //! | `benchmark_reporting` | The `benchmark_reporter` binary |
-//! | `wav`, `flac`, `aiff` | Nothing: these formats are always built; the names remain so that manifests naming them build |
 //!
 //! In a checkout of the repository, `cargo docs` builds and opens the documentation with every
 //! feature (an alias defined in `.cargo/config.toml`).
@@ -114,12 +113,12 @@ mod fastio;
 pub mod flac;
 pub mod format;
 mod info;
-pub mod ogg;
-#[cfg(feature = "opus")]
-pub mod opus;
 #[cfg(feature = "mp3")]
 pub mod mp3;
+pub mod ogg;
 mod options;
+#[cfg(feature = "opus")]
+pub mod opus;
 #[cfg(feature = "numpy")]
 pub mod python;
 mod registry;
@@ -129,18 +128,18 @@ pub mod types;
 pub mod wav;
 
 use std::any::TypeId;
+use std::io::{Read, Seek, Write};
 #[cfg(feature = "resampling")]
 use std::num::NonZeroU32;
-use std::io::{Read, Seek, Write};
 #[cfg(feature = "resampling")]
 use std::path::Path;
 
 #[cfg(feature = "resampling")]
+use audio_samples::AudioSamples;
+#[cfg(feature = "resampling")]
 pub use audio_samples::operations::ResamplingQuality;
 #[cfg(feature = "resampling")]
 pub use audio_samples::resample;
-#[cfg(feature = "resampling")]
-use audio_samples::AudioSamples;
 use audio_samples::traits::StandardSample;
 
 pub use crate::aiff::{AiffFile, write_aiff};
@@ -153,16 +152,16 @@ pub use crate::fastio::{StreamPlan, StreamReader, set_thread_limit, stream_plan,
 pub use crate::flac::{CompressionLevel, StreamedFlacFile, StreamedFlacWriter};
 pub use crate::format::{Codec, Format, ParseFormatError};
 pub use crate::info::{
-    AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, Mp3ChannelMode, Mp3Details, MpegVersion, OpusDetails,
-    VorbisDetails, WavDetails,
+    AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, Mp3ChannelMode, Mp3Details, MpegVersion,
+    OpusDetails, VorbisDetails, WavDetails,
 };
-#[cfg(feature = "vorbis")]
-pub use crate::ogg::{StreamedVorbisFile, StreamedVorbisWriter, write_vorbis};
-#[cfg(feature = "opus")]
-pub use crate::opus::{OpusFile, StreamedOpusFile, StreamedOpusWriter, write_opus};
 #[cfg(feature = "mp3")]
 pub use crate::mp3::{StreamedMp3File, StreamedMp3Writer};
+#[cfg(feature = "vorbis")]
+pub use crate::ogg::{StreamedVorbisFile, StreamedVorbisWriter, write_vorbis};
 pub use crate::options::{Bitrate, Encoding, ReadOptions, WriteOptions};
+#[cfg(feature = "opus")]
+pub use crate::opus::{OpusFile, StreamedOpusFile, StreamedOpusWriter, write_opus};
 #[cfg(feature = "numpy")]
 pub use crate::python::read_pyarray;
 #[cfg(all(feature = "numpy", target_endian = "little"))]
@@ -328,7 +327,12 @@ mod lib_tests {
         // Write to in-memory buffer
         let mut buffer = Vec::new();
         let cursor = Cursor::new(&mut buffer);
-        write_to(cursor, &sine_samples, &crate::WriteOptions::new().format(crate::Format::Wav)).expect("Failed to write with cursor");
+        write_to(
+            cursor,
+            &sine_samples,
+            &crate::WriteOptions::new().format(crate::Format::Wav),
+        )
+        .expect("Failed to write with cursor");
 
         // Verify buffer has WAV data
         assert!(buffer.len() > 44, "Buffer should contain WAV header and data");
@@ -370,7 +374,12 @@ mod lib_tests {
         // Test with explicit WAV format
         let mut wav_buffer = Vec::new();
         let wav_cursor = Cursor::new(&mut wav_buffer);
-        write_to(wav_cursor, &sine_samples, &crate::WriteOptions::new().format(crate::Format::Wav)).expect("Failed to write WAV format");
+        write_to(
+            wav_cursor,
+            &sine_samples,
+            &crate::WriteOptions::new().format(crate::Format::Wav),
+        )
+        .expect("Failed to write WAV format");
 
         // Verify WAV buffer has data and proper WAV header
         assert!(wav_buffer.len() > 44, "WAV buffer should contain header and data");
@@ -380,7 +389,11 @@ mod lib_tests {
         // Test error for unsupported format
         let mut buffer = Vec::new();
         let cursor = Cursor::new(&mut buffer);
-        let result = write_to(cursor, &sine_samples, &crate::WriteOptions::new().format(crate::Format::WavPack));
+        let result = write_to(
+            cursor,
+            &sine_samples,
+            &crate::WriteOptions::new().format(crate::Format::WavPack),
+        );
         assert!(result.is_err(), "Should return error for unsupported format");
 
         let err = result.expect_err("Expected error");
@@ -420,7 +433,11 @@ mod lib_tests {
 
                     // Verify WAV file properties using info function
                     let wav_info = info(&output_path).expect("Failed to get WAV info for i16");
-                    assert_eq!(wav_info.bits_per_sample, Some(16), "Bits per sample should be 16 for i16");
+                    assert_eq!(
+                        wav_info.bits_per_sample,
+                        Some(16),
+                        "Bits per sample should be 16 for i16"
+                    );
                     assert_eq!(
                         wav_info.sample_type,
                         ValidatedSampleType::I16,
@@ -441,7 +458,11 @@ mod lib_tests {
 
                     // Verify WAV file properties using info function
                     let wav_info = info(&output_path).expect("Failed to get WAV info for f32");
-                    assert_eq!(wav_info.bits_per_sample, Some(32), "Bits per sample should be 32 for f32");
+                    assert_eq!(
+                        wav_info.bits_per_sample,
+                        Some(32),
+                        "Bits per sample should be 32 for f32"
+                    );
                     assert_eq!(
                         wav_info.sample_type,
                         ValidatedSampleType::F32,

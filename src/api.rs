@@ -272,7 +272,9 @@ pub fn open_stream<P: AsRef<Path>>(path: P) -> Result<StreamedAudioReader<BufRea
 /// As [`open_stream`], and [`Error::InvalidInput`] for options with a frame range.
 pub fn open_stream_with<P: AsRef<Path>>(path: P, opts: &ReadOptions) -> Result<StreamedAudioReader<BufReader<File>>> {
     if opts.range().is_some() {
-        return Err(Error::invalid_input("a stream has no frame range: seek the reader instead"));
+        return Err(Error::invalid_input(
+            "a stream has no frame range: seek the reader instead",
+        ));
     }
     let (found, src) = registry::open(path.as_ref());
     registry::dispatch!(read_format(found, opts), B => B::open_stream(src?, opts))
@@ -287,7 +289,9 @@ pub fn open_stream_with<P: AsRef<Path>>(path: P, opts: &ReadOptions) -> Result<S
 /// [`Error::Unsupported`].
 pub fn open_stream_from<R: ReadSeek>(mut reader: R, opts: &ReadOptions) -> Result<StreamedAudioReader<R>> {
     if opts.range().is_some() {
-        return Err(Error::invalid_input("a stream has no frame range: seek the reader instead"));
+        return Err(Error::invalid_input(
+            "a stream has no frame range: seek the reader instead",
+        ));
     }
     let format = match opts.forced_format() {
         Some(format) => Some(format),

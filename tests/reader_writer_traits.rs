@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests may panic on a failed check")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "tests may panic on a failed check"
+)]
 //! `AudioReader`, `AudioWriter` and `AudioInfo` across the formats.
 
 use std::io::Cursor;

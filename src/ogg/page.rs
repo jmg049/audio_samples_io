@@ -57,8 +57,8 @@ mod crc {
     #[allow(clippy::indexing_slicing)] // Every index is a byte value, below 256.
     pub(crate) fn update(mut crc: u32, data: &[u8]) -> u32 {
         let t = &TABLES;
-        let mut chunks = data.chunks_exact(8);
-        for c in &mut chunks {
+        let (chunks, rest) = data.as_chunks::<8>();
+        for c in chunks {
             let hi = crc ^ u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
             crc = t[7][(hi >> 24) as usize]
                 ^ t[6][((hi >> 16) & 0xFF) as usize]
@@ -69,7 +69,7 @@ mod crc {
                 ^ t[1][usize::from(c[6])]
                 ^ t[0][usize::from(c[7])];
         }
-        for &b in chunks.remainder() {
+        for &b in rest {
             crc = (crc << 8) ^ t[0][usize::from((crc >> 24) as u8 ^ b)];
         }
         crc

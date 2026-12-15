@@ -5,8 +5,8 @@
 //! any `Read + Seek` source, incrementally, and [`StreamedAiffWriter`] writes one block of
 //! frames at a time.
 
-pub(crate) mod backend;
 pub mod aiff_file;
+pub(crate) mod backend;
 pub mod extended;
 pub mod streaming;
 pub mod streaming_writer;

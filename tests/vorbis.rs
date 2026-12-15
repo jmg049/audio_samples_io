@@ -18,7 +18,9 @@ use audio_samples_io::{
 };
 
 fn resource(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join(name)
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join(name)
 }
 
 /// A different tone in each channel, `frames` long.
@@ -27,13 +29,18 @@ fn tones(rate: u32, channels: usize, frames: usize) -> AudioSamples<'static, f32
     let planar: Vec<f32> = (0..channels)
         .flat_map(|c| {
             let f = 300.0 + 200.0 * c as f64;
-            (0..frames).map(move |n| 0.4 * (2.0 * std::f64::consts::PI * f * n as f64 / f64::from(rate.get())).sin() as f32)
+            (0..frames)
+                .map(move |n| 0.4 * (2.0 * std::f64::consts::PI * f * n as f64 / f64::from(rate.get())).sin() as f32)
         })
         .collect();
     if channels == 1 {
         return AudioSamples::new_mono(planar.into(), rate).unwrap();
     }
-    AudioSamples::new_multi_channel(ndarray::Array2::from_shape_vec((channels, frames), planar).unwrap(), rate).unwrap()
+    AudioSamples::new_multi_channel(
+        ndarray::Array2::from_shape_vec((channels, frames), planar).unwrap(),
+        rate,
+    )
+    .unwrap()
 }
 
 fn vorbis() -> WriteOptions {
@@ -80,11 +87,17 @@ fn strongest(samples: &[f32], rate: u32, candidates: &[f64]) -> f64 {
 
 #[test]
 fn round_trip_keeps_length_rate_channels_and_signal() {
-    for (rate, channels, frames) in [(44_100, 2, 44_100), (16_000, 1, 1000), (48_000, 6, 9_999), (8_000, 1, 1)] {
+    for (rate, channels, frames) in [
+        (44_100, 2, 44_100),
+        (16_000, 1, 1000),
+        (48_000, 6, 9_999),
+        (8_000, 1, 1),
+    ] {
         let audio = tones(rate, channels, frames);
         let bytes = encode(&audio, &vorbis());
         assert!(bytes.starts_with(b"OggS"));
-        let back: AudioSamples<'static, f32> = audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
+        let back: AudioSamples<'static, f32> =
+            audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
         assert_eq!(back.samples_per_channel().get(), frames, "{rate} {channels}");
         assert_eq!(back.num_channels().get() as usize, channels);
         assert_eq!(back.sample_rate().get(), rate);
@@ -104,7 +117,11 @@ fn channels_come_back_in_wave_order() {
     let data = back.as_slice().unwrap();
     for c in 0..6 {
         let ch = &data[c * 24_000..(c + 1) * 24_000];
-        assert_eq!(strongest(&ch[4000..20_000], 48_000, &candidates), candidates[c], "channel {c}");
+        assert_eq!(
+            strongest(&ch[4000..20_000], 48_000, &candidates),
+            candidates[c],
+            "channel {c}"
+        );
     }
 }
 
@@ -167,11 +184,19 @@ fn chained_links_read_as_one_stream() {
 fn ranges_equal_slices_of_a_full_read() {
     let audio = tones(22_050, 2, 50_000);
     let bytes = encode(&audio, &vorbis());
-    let full: AudioSamples<'static, f32> = audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
+    let full: AudioSamples<'static, f32> =
+        audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("r.ogg");
     std::fs::write(&path, &bytes).unwrap();
-    for (start, end) in [(0u64, 10u64), (1, 2), (4000, 4100), (12_345, 40_000), (49_000, 50_000), (0, 50_000)] {
+    for (start, end) in [
+        (0u64, 10u64),
+        (1, 2),
+        (4000, 4100),
+        (12_345, 40_000),
+        (49_000, 50_000),
+        (0, 50_000),
+    ] {
         let part: AudioSamples<'static, f32> =
             audio_samples_io::read_with(&path, &ReadOptions::new().frames(start..end)).unwrap();
         let all = full.as_slice().unwrap();
@@ -188,12 +213,15 @@ fn ranges_equal_slices_of_a_full_read() {
 fn seeks_land_on_the_exact_frame() {
     let audio = tones(44_100, 2, 200_000);
     let bytes = encode(&audio, &vorbis());
-    let full: AudioSamples<'static, f32> = audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
+    let full: AudioSamples<'static, f32> =
+        audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
     let full = full.as_slice().unwrap().to_vec();
     let mut stream = StreamedVorbisFile::new(Cursor::new(&bytes)).unwrap();
     let rate = NonZeroU32::new(44_100).unwrap();
     let mut buf = AudioSamples::<f32>::zeros_multi(audio_samples::channels!(2), nzu!(777), rate);
-    for start in [0u64, 1, 127, 128, 1023, 1024, 50_000, 100_001, 199_000, 199_999, 7, 150_000] {
+    for start in [
+        0u64, 1, 127, 128, 1023, 1024, 50_000, 100_001, 199_000, 199_999, 7, 150_000,
+    ] {
         stream.seek_to_frame(start).unwrap();
         let n = stream.read_frames_into(&mut buf, nzu!(777)).unwrap();
         assert_eq!(n as u64, 777.min(200_000 - start));
@@ -212,7 +240,8 @@ fn seeks_land_on_the_exact_frame() {
 fn streamed_reads_of_any_size_equal_the_whole_read() {
     let audio = tones(32_000, 1, 70_001);
     let bytes = encode(&audio, &vorbis());
-    let full: AudioSamples<'static, f32> = audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
+    let full: AudioSamples<'static, f32> =
+        audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
     for chunk in [1usize, 100, 1024, 4096, 65_536] {
         let mut stream = audio_samples_io::open_stream_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
         let size = std::num::NonZeroUsize::new(chunk).unwrap();
@@ -247,7 +276,10 @@ fn streamed_writer_works_without_seek_and_matches_whole_write() {
     let audio = tones(24_000, 2, 30_000);
     let mut w = StreamedVorbisWriter::new(Pipe(Vec::new()), 2, 24_000).unwrap();
     for start in (0..30_000).step_by(7_000) {
-        let block = audio.slice_samples(start..(start + 7_000).min(30_000)).unwrap().into_owned();
+        let block = audio
+            .slice_samples(start..(start + 7_000).min(30_000))
+            .unwrap()
+            .into_owned();
         w.write(&block).unwrap();
     }
     assert_eq!(w.frames_written(), 30_000);
@@ -263,7 +295,13 @@ fn streamed_writer_works_without_seek_and_matches_whole_write() {
     // Through the format-independent writer, to a file.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.ogg");
-    let mut w = audio_samples_io::create_stream_with::<_, f32>(&path, NonZeroU32::new(2).unwrap(), NonZeroU32::new(24_000).unwrap(), &vorbis()).unwrap();
+    let mut w = audio_samples_io::create_stream_with::<_, f32>(
+        &path,
+        NonZeroU32::new(2).unwrap(),
+        NonZeroU32::new(24_000).unwrap(),
+        &vorbis(),
+    )
+    .unwrap();
     w.write(&audio).unwrap();
     w.finish().unwrap();
     let info = audio_samples_io::info(&path).unwrap();
@@ -276,7 +314,11 @@ fn ogg_writes_opus_by_default_and_vorbis_when_asked() {
     let audio = tones(48_000, 1, 4_800);
     let path = dir.path().join("x.ogg");
     audio_samples_io::write(&path, &audio).unwrap();
-    let expected = if cfg!(feature = "opus") { Codec::Opus } else { Codec::Vorbis };
+    let expected = if cfg!(feature = "opus") {
+        Codec::Opus
+    } else {
+        Codec::Vorbis
+    };
     assert_eq!(audio_samples_io::info(&path).unwrap().codec, expected);
     audio_samples_io::write_with(&path, &audio, &WriteOptions::new().codec(Codec::Vorbis)).unwrap();
     assert_eq!(audio_samples_io::info(&path).unwrap().codec, Codec::Vorbis);
@@ -301,7 +343,8 @@ fn bitrate_options_change_the_size() {
     assert!(matches!(err, audio_samples_io::Error::InvalidInput(_)), "{err}");
     // Complexity is passed on: below 5 the encoder takes the first exact residue class.
     let fast = encode(&audio, &vorbis().complexity(0));
-    let read: AudioSamples<'static, f32> = audio_samples_io::read_from(Cursor::new(&fast), &ReadOptions::new()).unwrap();
+    let read: AudioSamples<'static, f32> =
+        audio_samples_io::read_from(Cursor::new(&fast), &ReadOptions::new()).unwrap();
     assert_eq!(read.samples_per_channel().get(), 88_200);
     assert_ne!(fast, encode(&audio, &vorbis()));
     let err = audio_samples_io::write_to(&mut sink, &audio, &vorbis().complexity(11)).unwrap_err();
@@ -328,7 +371,11 @@ fn our_files_decode_in_ffmpeg() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    for (rate, channels, frames) in [(44_100u32, 2usize, 44_100usize), (16_000, 1, 12_345), (48_000, 6, 10_000)] {
+    for (rate, channels, frames) in [
+        (44_100u32, 2usize, 44_100usize),
+        (16_000, 1, 12_345),
+        (48_000, 6, 10_000),
+    ] {
         let audio = tones(rate, channels, frames);
         let path = dir.path().join(format!("o{channels}.ogg"));
         audio_samples_io::write_with(&path, &audio, &WriteOptions::new().codec(Codec::Vorbis)).unwrap();
@@ -343,14 +390,19 @@ fn our_files_decode_in_ffmpeg() {
         // native decoder sometimes ends up to one short block early, also on libvorbis's own files,
         // so its length is checked to within a block and its samples over that length.
         let theirs_frames = decoded.stdout.len() / (channels * 4);
-        assert!(theirs_frames <= frames && frames - theirs_frames <= 512, "{rate} Hz {channels} ch: {theirs_frames}");
+        assert!(
+            theirs_frames <= frames && frames - theirs_frames <= 512,
+            "{rate} Hz {channels} ch: {theirs_frames}"
+        );
         // ffmpeg's samples are interleaved in WAVE order; ours planar.
         let ours: AudioSamples<'static, f32> = audio_samples_io::read(&path).unwrap();
         let ours = ours.as_slice().unwrap();
         let theirs: Vec<f32> = decoded
             .stdout
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
             .collect();
         let mut max = 0.0f32;
         for f in 0..theirs_frames {
@@ -383,7 +435,8 @@ fn empty_and_tiny_streams() {
     for frames in [1usize, 2, 63, 64, 65, 255, 256, 2047, 2048, 2049] {
         let audio = tones(44_100, 2, frames);
         let bytes = encode(&audio, &vorbis());
-        let back: AudioSamples<'static, f32> = audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
+        let back: AudioSamples<'static, f32> =
+            audio_samples_io::read_from(Cursor::new(&bytes), &ReadOptions::new()).unwrap();
         assert_eq!(back.samples_per_channel().get(), frames);
     }
     // A stream with no audio at all reads as an error, not a panic, and its length is 0.
@@ -413,8 +466,12 @@ fn threaded_whole_reads_equal_one_thread() {
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("long.ogg");
-    audio_samples_io::write_with(&path, &audio, &WriteOptions::new().codec(Codec::Vorbis).bitrate(Bitrate::Quality(1.0)))
-        .unwrap();
+    audio_samples_io::write_with(
+        &path,
+        &audio,
+        &WriteOptions::new().codec(Codec::Vorbis).bitrate(Bitrate::Quality(1.0)),
+    )
+    .unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() > 600_000);
     audio_samples_io::set_thread_limit(std::num::NonZeroUsize::new(4));
     let threaded: AudioSamples<'static, f32> = audio_samples_io::read(&path).unwrap();
@@ -433,7 +490,11 @@ fn threaded_whole_reads_equal_one_thread() {
 #[ignore = "writes files for manual comparison"]
 fn dump_files() {
     let dir = std::env::var("VORBIS_DUMP").unwrap();
-    for (rate, channels, frames) in [(44_100u32, 2usize, 44_100usize), (16_000, 1, 12_345), (48_000, 6, 10_000)] {
+    for (rate, channels, frames) in [
+        (44_100u32, 2usize, 44_100usize),
+        (16_000, 1, 12_345),
+        (48_000, 6, 10_000),
+    ] {
         let audio = tones(rate, channels, frames);
         let path = std::path::Path::new(&dir).join(format!("o{rate}_{channels}.ogg"));
         audio_samples_io::write_with(&path, &audio, &WriteOptions::new().codec(Codec::Vorbis)).unwrap();

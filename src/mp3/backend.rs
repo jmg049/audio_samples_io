@@ -23,10 +23,7 @@ const MIN_BYTES_PER_THREAD: usize = 256 * 1024;
 /// when the header gives no length, so the result is allocated once; a large file is read into
 /// memory and decoded on several threads. Samples are kept in the file's interleaved order (a
 /// column-major array, as WAV reads give), which saves a pass over them.
-fn read_file<T>(
-    mut src: Source<'_>,
-    opts: &ReadOptions,
-) -> Result<(AudioSamples<'static, T>, crate::BaseAudioInfo)>
+fn read_file<T>(mut src: Source<'_>, opts: &ReadOptions) -> Result<(AudioSamples<'static, T>, crate::BaseAudioInfo)>
 where
     T: StandardSample + 'static,
 {

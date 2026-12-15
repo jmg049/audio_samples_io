@@ -189,12 +189,7 @@ where
     }
 
     /// Write standard 16-byte FMT chunk.
-    fn write_base_fmt(
-        writer: &mut W,
-        channels: u16,
-        sample_rate: u32,
-        sample_type: ValidatedSampleType,
-    ) -> Result<()> {
+    fn write_base_fmt(writer: &mut W, channels: u16, sample_rate: u32, sample_type: ValidatedSampleType) -> Result<()> {
         let format_code = Self::sample_type_to_format(sample_type);
         let bits_per_sample = sample_type.bits_per_sample();
         let bytes_per_sample = sample_type.bytes_per_sample().get() as u16;
@@ -539,7 +534,6 @@ mod tests {
 
         writer.finalize().expect("First finalize failed");
         writer.finalize().expect("Second finalize should succeed");
-
     }
 
     #[test]

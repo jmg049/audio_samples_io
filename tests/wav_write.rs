@@ -172,7 +172,12 @@ mod wav_write {
         let audio = mono(&[1i16, 2, 3, 4], 44100);
         let mut buffer = Vec::new();
         let cursor = Cursor::new(&mut buffer);
-        audio_samples_io::write_to(cursor, &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write_with failed");
+        audio_samples_io::write_to(
+            cursor,
+            &audio,
+            &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+        )
+        .expect("write_with failed");
 
         assert!(buffer.len() > 44, "file too small");
         assert_eq!(&buffer[0..4], b"RIFF");
@@ -184,7 +189,12 @@ mod wav_write {
         let original = mono(&[100i16, -200, 300, -400], 22050);
         let mut buffer = Vec::new();
         let cursor = Cursor::new(&mut buffer);
-        audio_samples_io::write_to(cursor, &original, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write_with failed");
+        audio_samples_io::write_to(
+            cursor,
+            &original,
+            &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+        )
+        .expect("write_with failed");
 
         let path = temp_path("cursor_readback");
         std::fs::write(&path, &buffer).expect("write to temp file failed");
@@ -306,7 +316,11 @@ mod wav_write {
         write(&path, &three_ch).expect("write failed");
 
         let info = audio_samples_io::info(&path).unwrap();
-        assert_eq!(info.sample_type, ValidatedSampleType::F32, "extensible f32 parsed as wrong type");
+        assert_eq!(
+            info.sample_type,
+            ValidatedSampleType::F32,
+            "extensible f32 parsed as wrong type"
+        );
         assert_eq!(info.channels.get(), 3);
         assert_eq!(info.bits_per_sample, Some(32));
 

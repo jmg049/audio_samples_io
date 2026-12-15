@@ -298,11 +298,7 @@ where
 }
 
 /// Builds `AudioSamples` at `sample_rate` from planar samples.
-pub(crate) fn planar_to_audio<'a, T>(
-    planar: Vec<T>,
-    channels: usize,
-    sample_rate: u32,
-) -> Result<AudioSamples<'a, T>>
+pub(crate) fn planar_to_audio<'a, T>(planar: Vec<T>, channels: usize, sample_rate: u32) -> Result<AudioSamples<'a, T>>
 where
     T: StandardSample,
 {

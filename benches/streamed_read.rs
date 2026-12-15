@@ -13,12 +13,7 @@ use std::{
 };
 
 use audio_samples::{AudioSamples, AudioTypeConversion, channels};
-use audio_samples_io::{
-    AudioReader,
-    aiff::StreamedAiffFile,
-    wav::StreamedWavFile,
-    write,
-};
+use audio_samples_io::{AudioReader, aiff::StreamedAiffFile, wav::StreamedWavFile, write};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 
 const CHUNK_FRAMES: &[usize] = &[64, 256, 1024, 4096];

@@ -12,8 +12,8 @@
 //! type of the audio, in a RIFF file of at most 4 GiB, with `WAVE_FORMAT_EXTENSIBLE`
 //! where the format requires it ([`needs_extensible`]).
 
-pub(crate) mod backend;
 pub mod adpcm;
+pub(crate) mod backend;
 pub mod bext;
 pub mod chunks;
 pub mod companding;

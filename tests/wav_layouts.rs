@@ -53,7 +53,12 @@ fn check_layouts<T: StandardSample + 'static>(make: impl Fn(i64) -> T) {
 
         let bulk = |audio: AudioSamples<'_, T>, what: &str| {
             let mut out = Vec::new();
-            write_to(Cursor::new(&mut out), &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write");
+            write_to(
+                Cursor::new(&mut out),
+                &audio,
+                &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+            )
+            .expect("write");
             assert!(
                 data_chunk(&out) == expected.as_slice(),
                 "bulk {what}, {channels} channels"
@@ -81,7 +86,7 @@ fn check_layouts<T: StandardSample + 'static>(make: impl Fn(i64) -> T) {
             bulk(AudioSamples::new_mono(view, sr).expect("valid audio"), "mono copy");
         } else {
             bulk(
-                AudioSamples::new_multi_channel(c_order.clone(), sr).expect("valid audio"),
+                AudioSamples::new_multi_channel(c_order, sr).expect("valid audio"),
                 "C order",
             );
             bulk(
@@ -104,7 +109,12 @@ fn large_payload_stays_at_the_plain_offset() {
     let values = Array2::from_shape_fn((2, frames), |(c, f)| (value(c, f) >> 8) as i16);
     let audio = AudioSamples::new_multi_channel(values.clone(), sample_rate!(44100)).unwrap();
     let mut out = Vec::new();
-    write_to(Cursor::new(&mut out), &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).unwrap();
+    write_to(
+        Cursor::new(&mut out),
+        &audio,
+        &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+    )
+    .unwrap();
     assert_eq!(&out[36..40], b"data");
     assert!(data_chunk(&out) == expected_data(&values).as_slice());
 }

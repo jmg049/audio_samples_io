@@ -352,7 +352,11 @@ impl<R: Read + Seek> VorbisStream<R> {
                 && !packets.is_empty()
             {
                 let g = i64::try_from(g).map_err(|_| malformed(format!("granule position {g} is out of range")))?;
-                let overlap: i64 = sizes.iter().zip(sizes.iter().skip(1)).map(|(a, b)| (a / 4 + b / 4) as i64).sum();
+                let overlap: i64 = sizes
+                    .iter()
+                    .zip(sizes.iter().skip(1))
+                    .map(|(a, b)| (a / 4 + b / 4) as i64)
+                    .sum();
                 return Ok(Some(Anchor {
                     packets,
                     first_end: g - overlap,
@@ -721,7 +725,9 @@ fn open_link<R: Read + Seek>(
             let headers =
                 VorbisHeaders::parse(id, comments, setup).map_err(|e| codec_error("invalid Vorbis headers", e))?;
             if headers.ident.channels == 0 || headers.ident.sample_rate == 0 {
-                return Err(malformed("the Vorbis identification header gives no channels or no rate"));
+                return Err(malformed(
+                    "the Vorbis identification header gives no channels or no rate",
+                ));
             }
             let link = Link {
                 serial,
@@ -908,4 +914,3 @@ mod tests {
         }
     }
 }
-

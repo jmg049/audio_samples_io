@@ -371,7 +371,6 @@ impl WriteOptions {
     }
 }
 
-
 /// `with_encoding!(encoding, U => body)` runs `body` with `U` naming the sample type `encoding`
 /// stores, so that a write picks its monomorphised writer once, before any sample is converted.
 macro_rules! with_encoding {
@@ -408,7 +407,9 @@ macro_rules! with_encoding {
 pub(crate) use with_encoding;
 
 /// The encoding `opts` names, or the one that stores `T` as it is.
-pub(crate) fn encoding_for<T: audio_samples::traits::StandardSample>(opts: &WriteOptions) -> crate::error::Result<Encoding> {
+pub(crate) fn encoding_for<T: audio_samples::traits::StandardSample>(
+    opts: &WriteOptions,
+) -> crate::error::Result<Encoding> {
     match opts.get_encoding() {
         Some(e) => Ok(e),
         None => crate::ValidatedSampleType::try_from(T::SAMPLE_TYPE).map(Encoding::of),

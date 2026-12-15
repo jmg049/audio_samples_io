@@ -13,9 +13,9 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use audio_samples::AudioSamples;
+use audio_samples_io::WavFile;
 use audio_samples_io::traits::{AudioFile, AudioFileRead};
 use audio_samples_io::wav::StreamedWavFile;
-use audio_samples_io::{WavFile};
 
 /// Bytes from a fixed pseudo-random sequence. Any bytes decode as ADPCM.
 fn noise(len: usize, seed: u32) -> Vec<u8> {

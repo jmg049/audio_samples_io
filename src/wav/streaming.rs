@@ -15,7 +15,7 @@ use non_empty_slice::NonEmptyVec;
 
 use crate::{
     ReadSeek,
-    error::{Error, Result, ErrorPosition, bytes_at},
+    error::{Error, ErrorPosition, Result, bytes_at},
     fastio::{extend_header, read_full, read_whole_frames},
     types::ValidatedSampleType,
     wav::{
@@ -861,11 +861,7 @@ impl<R: std::io::Read> StreamedWavFile<R> {
     ///
     /// Returns an error if the buffer's channel count or sample rate differs from the
     /// file's (nothing is read), or if reading fails or the data is corrupted.
-    pub fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frame_count: NonZeroUsize,
-    ) -> Result<usize>
+    pub fn read_frames_into<T>(&mut self, buffer: &mut AudioSamples<'_, T>, frame_count: NonZeroUsize) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -900,8 +896,8 @@ impl<R: std::io::Read> StreamedWavFile<R> {
 
         let channels = self.channels as usize;
         // Decode straight into the buffer's memory, set to `frames_read` frames.
-        let frames = NonZeroUsize::new(frames_read)
-            .ok_or_else(|| Error::corrupted_data_simple("Read failed", "no frames"))?;
+        let frames =
+            NonZeroUsize::new(frames_read).ok_or_else(|| Error::corrupted_data_simple("Read failed", "no frames"))?;
         match crate::traits::planar_slice_for(buffer, frames) {
             Some(out) if channels == 1 => self.decode_read(frames_read, out),
             Some(out) => {
@@ -1422,7 +1418,7 @@ pub(crate) fn convert_bytes_into<T>(sample_type: ValidatedSampleType, bytes: &[u
 where
     T: StandardSample + 'static,
 {
-    let count = out.len().min(bytes.len() / sample_type.bytes_per_sample().get());
+    let count = out.len().min(bytes.len() / sample_type.bytes_per_sample());
     // SAFETY: both slices hold `count` samples, and being a shared and a unique borrow they are disjoint.
     unsafe { convert_raw(sample_type, bytes.as_ptr(), count, out.as_mut_ptr()) };
 }
@@ -1439,6 +1435,8 @@ where
     T: StandardSample + 'static,
 {
     let size = sample_type.bytes_per_sample().get();
+    // Samples a vector kernel converted.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut done = 0usize;
     #[cfg(target_arch = "x86_64")]
     {
@@ -1791,7 +1789,12 @@ mod tests {
         let mono: Vec<i16> = (0..1000).map(|i| (i * 31 % 2000 - 1000) as i16).collect();
         let audio = AudioSamples::new_mono(ndarray::Array1::from_vec(mono.clone()), sample_rate!(8000)).expect("mono");
         let mut bytes = Vec::new();
-        crate::write_to(&mut bytes, &audio, &crate::WriteOptions::new().format(crate::Format::Wav)).expect("write");
+        crate::write_to(
+            &mut bytes,
+            &audio,
+            &crate::WriteOptions::new().format(crate::Format::Wav),
+        )
+        .expect("write");
         for multi in [false, true] {
             let mut s = StreamedWavFile::new(std::io::Cursor::new(bytes.clone())).expect("new");
             let mut buf = if multi {

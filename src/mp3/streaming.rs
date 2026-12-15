@@ -420,11 +420,7 @@ where
     ///
     /// A buffer whose channel count or rate differs from the stream's (the buffer and position
     /// are then unchanged), an I/O error, or a stream that turns from mono to stereo.
-    pub fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frames: NonZeroUsize,
-    ) -> Result<usize>
+    pub fn read_frames_into<T>(&mut self, buffer: &mut AudioSamples<'_, T>, frames: NonZeroUsize) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -618,9 +614,8 @@ where
     /// A frame past the end ([`Error::InvalidInput`](crate::Error::InvalidInput)), or an I/O
     /// error.
     pub fn seek_to(&mut self, frame: u64) -> Result<()> {
-        let past_end = |total: u64| {
-            Error::invalid_input(format!("frame {frame} is past the end of the stream ({total} frames)"))
-        };
+        let past_end =
+            |total: u64| Error::invalid_input(format!("frame {frame} is past the end of the stream ({total} frames)"));
         if let Some(total) = self.total
             && frame > total
         {
@@ -838,11 +833,7 @@ where
     }
 }
 
-impl<R> StreamedMp3File<R>
-where
-    R: ReadSeek,
-{
-}
+impl<R> StreamedMp3File<R> where R: ReadSeek {}
 
 impl<R> StreamedMp3File<R>
 where

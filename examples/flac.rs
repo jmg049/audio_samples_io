@@ -35,4 +35,3 @@ pub fn main() -> Result<()> {
     println!("Duration: {:.1}s", read_sine_wave.duration_seconds());
     Ok(())
 }
-

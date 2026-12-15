@@ -75,8 +75,8 @@ fn create_stream_writes_aiff_from_the_extension() {
     let path = dir.path().join("out.aiff");
     let audio = ramp(2, 5000).to_format::<i16>();
 
-    let mut writer =
-        audio_samples_io::create_stream::<_, i16>(&path, audio_samples::channels!(2), sample_rate!(48000)).expect("create");
+    let mut writer = audio_samples_io::create_stream::<_, i16>(&path, audio_samples::channels!(2), sample_rate!(48000))
+        .expect("create");
     assert!(matches!(writer, audio_samples_io::StreamedAudioWriter::Aiff(_)));
     writer.write(&audio).expect("write");
     writer.finish().expect("finish");

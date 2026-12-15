@@ -13,8 +13,8 @@ mod wav_read {
     use std::path::Path;
 
     use audio_samples_io::ValidatedSampleType;
+    use audio_samples_io::WavFile;
     use audio_samples_io::traits::{AudioFile, AudioFileRead};
-    use audio_samples_io::{WavFile};
     use hound::{SampleFormat, WavSpec, WavWriter};
 
     fn temp_path(name: &str) -> std::path::PathBuf {

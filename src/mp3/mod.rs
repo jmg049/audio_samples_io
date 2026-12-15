@@ -140,9 +140,7 @@ pub(crate) fn encoder_options(opts: &WriteOptions, rate: u32) -> crate::error::R
         None => rump3::EncoderOptions::default().complexity,
         Some(c @ 0..=10) => c,
         Some(c) => {
-            return Err(Error::invalid_input(format!(
-                "MP3 complexity {c} is not in 0 to 10"
-            )));
+            return Err(Error::invalid_input(format!("MP3 complexity {c} is not in 0 to 10")));
         },
     };
     Ok(rump3::EncoderOptions {

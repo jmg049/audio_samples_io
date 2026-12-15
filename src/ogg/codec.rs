@@ -36,7 +36,10 @@ impl OggCodec {
 
     /// Whether the stream is audio this crate may decode.
     pub(crate) const fn is_audio(self) -> bool {
-        matches!(self, OggCodec::Vorbis | OggCodec::Opus | OggCodec::Flac | OggCodec::Speex)
+        matches!(
+            self,
+            OggCodec::Vorbis | OggCodec::Opus | OggCodec::Flac | OggCodec::Speex
+        )
     }
 
     /// A readable name.

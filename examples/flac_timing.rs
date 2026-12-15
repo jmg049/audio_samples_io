@@ -32,4 +32,3 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("flac_write 44100hz 1ch i16 250ms: {avg_us:.1} µs/iter  ({iters} iters, {elapsed:.2?} total)");
     Ok(())
 }
-

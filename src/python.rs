@@ -16,7 +16,7 @@ use crate::registry::{Backend, Source};
 
 use crate::types::ValidatedSampleType;
 use crate::wav::wav_file::WavEncoding;
-use crate::{Error, Result, BaseAudioInfo, Format};
+use crate::{BaseAudioInfo, Error, Format, Result};
 
 /// Arrays of at least this many bytes start at the page offset of the file they are read from.
 const PAGE_OFFSET_MATCH_MIN_BYTES: usize = 1024 * 1024;
@@ -217,8 +217,13 @@ where
     T: StandardSample + Element + 'static,
 {
     let info = first.info;
-    let (file_type, channels, frames, byte_count, data_end) =
-        (first.file_type, first.channels, first.frames, first.byte_count, first.data_end);
+    let (file_type, channels, frames, byte_count, data_end) = (
+        first.file_type,
+        first.channels,
+        first.frames,
+        first.byte_count,
+        first.data_end,
+    );
     let total = info.total_samples;
     let size = file_type.bytes_per_sample().get();
     let have = first.filled.saturating_sub(first.offset).min(byte_count);
@@ -747,7 +752,9 @@ mod tests {
     fn interleaved_reads_mp3() {
         use audio_samples::{AudioSamples, sample_rate};
         let frames = 5000usize;
-        let planar: Vec<f32> = (0..2 * frames).map(|i| ((i % 100) as f32 / 100.0 - 0.5) * 0.5).collect();
+        let planar: Vec<f32> = (0..2 * frames)
+            .map(|i| ((i % 100) as f32 / 100.0 - 0.5) * 0.5)
+            .collect();
         let planar = ndarray::Array2::from_shape_vec((2, frames), planar).expect("shape the samples");
         let audio = AudioSamples::new_multi_channel(planar, sample_rate!(44_100)).expect("make the audio");
         let path = std::env::temp_dir().join(format!("asio_py_mp3_{}.mp3", std::process::id()));
@@ -830,7 +837,12 @@ mod tests {
             .expect("shape the samples");
         let audio = AudioSamples::new_multi_channel(planar, sample_rate!(16_000)).expect("make the audio");
         let mut bytes = Vec::new();
-        crate::write_to(&mut bytes, &audio, &crate::WriteOptions::new().format(crate::Format::Flac)).expect("encode");
+        crate::write_to(
+            &mut bytes,
+            &audio,
+            &crate::WriteOptions::new().format(crate::Format::Flac),
+        )
+        .expect("encode");
         let path = std::env::temp_dir().join(format!(
             "asio_py_{name}_{}_{:?}.{ext}",
             std::process::id(),
@@ -901,7 +913,10 @@ mod tests {
     #[cfg(all(feature = "numpy", feature = "vorbis"))]
     fn interleaved_reads_vorbis() {
         let path = std::path::Path::new("resources/libvorbis_stereo_44100.ogg");
-        let expected = crate::read::<_, f32>(path).expect("read").to_interleaved_vec().into_vec();
+        let expected = crate::read::<_, f32>(path)
+            .expect("read")
+            .to_interleaved_vec()
+            .into_vec();
         let (samples, info) = read_interleaved_with_info::<_, f32>(path).expect("read");
         assert_eq!(samples.into_vec(), expected);
         assert_eq!(expected.len(), 2 * 66_150);

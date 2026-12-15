@@ -67,11 +67,7 @@ pub trait AudioReader {
     /// [`Error::InvalidInput`](crate::Error::InvalidInput) for a buffer whose channels or rate
     /// differ from the file's (buffer and position are then unchanged), and I/O or decoding
     /// errors.
-    fn read_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frames: NonZeroUsize,
-    ) -> crate::error::Result<usize>
+    fn read_into<T>(&mut self, buffer: &mut AudioSamples<'_, T>, frames: NonZeroUsize) -> crate::error::Result<usize>
     where
         T: StandardSample + 'static;
 

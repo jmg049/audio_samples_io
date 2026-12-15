@@ -256,8 +256,8 @@ mod tests {
     use audio_samples::{AudioSamples, nzu, sample_rate};
 
     use super::*;
-    use crate::wav::{WavFile, wav_file_len};
     use crate::traits::{AudioFile, AudioFileRead};
+    use crate::wav::{WavFile, wav_file_len};
 
     #[test]
     fn known_length_sink_produces_exact_standard_file() {

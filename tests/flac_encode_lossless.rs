@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use audio_samples::{AudioSamples, I24, sample_rate};
 use audio_samples_io::flac::{CompressionLevel, FlacFile, StreamedFlacWriter, write_flac};
 use audio_samples_io::traits::{AudioFile, AudioFileRead, AudioWriter};
-use audio_samples_io::types::{ValidatedSampleType};
+use audio_samples_io::types::ValidatedSampleType;
 use ndarray::{Array1, Array2, ShapeBuilder};
 
 fn noise(state: &mut u64) -> i64 {
@@ -139,7 +139,7 @@ fn i16_decodes_to_the_input_at_every_level() {
                     let audio = if channels == 1 {
                         AudioSamples::new_mono(Array1::from_iter(audio16.iter().copied()), sample_rate!(44100)).unwrap()
                     } else {
-                        AudioSamples::new_multi_channel(audio16.clone(), sample_rate!(44100)).unwrap()
+                        AudioSamples::new_multi_channel(audio16, sample_rate!(44100)).unwrap()
                     };
                     let mut bytes = Vec::new();
                     write_flac(&mut bytes, &audio, CompressionLevel::new(level)).unwrap();
@@ -176,7 +176,7 @@ fn i24_writes_the_sample_values() {
                 let audio = if channels == 1 {
                     AudioSamples::new_mono(Array1::from_iter(values.iter().copied()), sample_rate!(44100)).unwrap()
                 } else {
-                    AudioSamples::new_multi_channel(values.clone(), sample_rate!(44100)).unwrap()
+                    AudioSamples::new_multi_channel(values, sample_rate!(44100)).unwrap()
                 };
                 let mut bytes = Vec::new();
                 write_flac(&mut bytes, &audio, CompressionLevel::new(level)).unwrap();

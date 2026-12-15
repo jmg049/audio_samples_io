@@ -17,11 +17,11 @@ use std::path::Path;
 
 use audio_samples::{AudioSamples, traits::StandardSample};
 
+use crate::AudioInfo;
 use crate::error::Result;
 use crate::format::Format;
 use crate::options::{ReadOptions, WriteOptions};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
-use crate::AudioInfo;
 
 /// Bytes read from the start of a file before its format is known: enough for the format
 /// signature and for nearly every WAV, AIFF or FLAC header, which then needs no second read.
@@ -249,11 +249,7 @@ pub(crate) trait Backend {
 /// The frames `start..end` of a stream (`end` clamped to its length, `None` for its end) as one
 /// buffer. A range of known length is read with one call into a buffer of that length, so the
 /// samples are decoded straight into the result.
-pub(crate) fn read_stream_range<R, T>(
-    reader: &mut R,
-    start: u64,
-    end: Option<u64>,
-) -> Result<AudioSamples<'static, T>>
+pub(crate) fn read_stream_range<R, T>(reader: &mut R, start: u64, end: Option<u64>) -> Result<AudioSamples<'static, T>>
 where
     R: crate::AudioReader,
     T: StandardSample + 'static,
@@ -280,7 +276,9 @@ where
     let mut buffer = new_buffer::<T>(channels, first, rate);
     let got = reader.read_into(&mut buffer, first)?;
     if got == 0 {
-        return Err(crate::Error::invalid_input(format!("frame {start} is at or past the end")));
+        return Err(crate::Error::invalid_input(format!(
+            "frame {start} is at or past the end"
+        )));
     }
     if wanted == Some(got) {
         return Ok(buffer);

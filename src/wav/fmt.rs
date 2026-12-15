@@ -421,7 +421,6 @@ impl Display for FmtChunk<'_> {
     }
 }
 
-
 impl FmtChunk<'_> {
     /// The [`AudioInfo`](crate::AudioInfo) of a file with this `fmt ` chunk, `frames` frames long.
     pub(crate) fn audio_info(

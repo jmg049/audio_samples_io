@@ -9,7 +9,7 @@
 use core::fmt::{Display, Formatter, Result as FmtResult};
 use std::collections::HashMap;
 
-use crate::error::{Error, Result, ErrorPosition, bytes_at};
+use crate::error::{Error, ErrorPosition, Result, bytes_at};
 use crate::flac::constants::{MD5_SIZE, STREAMINFO_SIZE};
 use crate::flac::error::FlacError;
 
@@ -765,9 +765,7 @@ impl FlacMetadata {
             let block_start = offset + 4;
 
             if header.length > 16 * 1024 * 1024 {
-                return Err(Error::from(FlacError::InvalidMetadataBlockSize {
-                    size: header.length,
-                }));
+                return Err(Error::from(FlacError::InvalidMetadataBlockSize { size: header.length }));
             }
 
             let block_end = block_start + header.length as usize;
@@ -858,7 +856,9 @@ impl StreamInfo {
             17..=24 => ValidatedSampleType::I24,
             25..=32 => ValidatedSampleType::I32,
             bits => {
-                return Err(crate::Error::from(crate::flac::FlacError::InvalidBitsPerSample { bits }));
+                return Err(crate::Error::from(crate::flac::FlacError::InvalidBitsPerSample {
+                    bits,
+                }));
             },
         };
         Ok(AudioInfo {

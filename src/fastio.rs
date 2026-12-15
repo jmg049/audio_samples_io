@@ -1220,6 +1220,8 @@ const MAPPED_XFS_MIN_BYTES: usize = 16 * 1024 * 1024;
 
 /// The file system holding a file, where that changes how the file is best read or written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// Only Linux says which one it is.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum FileSystem {
     /// tmpfs, in memory; a write on it runs on one thread at a time.
     Tmpfs,

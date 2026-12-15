@@ -212,4 +212,3 @@ mod tests {
         assert_eq!(r.next_page().unwrap().unwrap().offset, 15);
     }
 }
-

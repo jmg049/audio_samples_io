@@ -162,9 +162,7 @@ impl<'a> AudioFileRead<'a> for OpusFile {
         let decoded = self.read::<T>()?;
         let samples = decoded
             .as_slice()
-            .ok_or_else(|| {
-                Error::corrupted_data_simple("Layout mismatch", "decoded samples are not contiguous")
-            })?
+            .ok_or_else(|| Error::corrupted_data_simple("Layout mismatch", "decoded samples are not contiguous"))?
             .to_vec();
         crate::traits::fill_planar(audio, samples, usize::from(self.channels))
     }

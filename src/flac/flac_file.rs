@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
     MAX_MMAP_SIZE,
-    error::{Error, Result, ErrorPosition, bytes_at},
+    error::{Error, ErrorPosition, Result, bytes_at},
     flac::{
         encoder::{EncoderConfig, FrameEncoder},
         md5::Md5,
@@ -719,11 +719,7 @@ where
 
 /// [`write_flac`] without the MD5 signature of the audio: STREAMINFO says it is unknown, which
 /// the format allows, and decoders cannot verify the file against it. Encoding takes less time.
-pub fn write_flac_without_md5<W: Write, T>(
-    writer: W,
-    audio: &AudioSamples<T>,
-    level: CompressionLevel,
-) -> Result<()>
+pub fn write_flac_without_md5<W: Write, T>(writer: W, audio: &AudioSamples<T>, level: CompressionLevel) -> Result<()>
 where
     T: StandardSample + 'static,
 {
@@ -1101,8 +1097,7 @@ mod tests {
     #[test]
     fn test_read_test_flac_as_i16() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file =
-            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
+        let flac_file = FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<i16>().expect("read as i16");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1116,8 +1111,7 @@ mod tests {
     #[test]
     fn test_read_test_flac_as_i32() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file =
-            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
+        let flac_file = FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<i32>().expect("read as i32");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1127,8 +1121,7 @@ mod tests {
     #[test]
     fn test_read_test_flac_as_f32() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file =
-            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
+        let flac_file = FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<f32>().expect("read as f32");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1138,8 +1131,7 @@ mod tests {
     #[test]
     fn test_read_test_flac_as_f64() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file =
-            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
+        let flac_file = FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<f64>().expect("read as f64");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1149,8 +1141,7 @@ mod tests {
     #[test]
     fn test_read_test_flac_as_i24() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file =
-            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
+        let flac_file = FlacFile::open(flac_path).expect("Failed to open test FLAC file");
         let audio = flac_file.read::<I24>().expect("read as I24");
         assert!(audio.num_channels().get() > 0);
         assert!(audio.sample_rate().get() > 0);
@@ -1738,8 +1729,7 @@ mod tests {
                 let file = File::create(&out_path).expect("create");
                 write_flac(BufWriter::new(file), &sine, level).expect("write");
             }
-            let flac = FlacFile::open(&out_path)
-                .unwrap_or_else(|e| panic!("level {:?}: open failed: {e}", level));
+            let flac = FlacFile::open(&out_path).unwrap_or_else(|e| panic!("level {:?}: open failed: {e}", level));
             // All levels must produce readable files with correct structure.
             let back = flac
                 .read::<i16>()
@@ -1980,8 +1970,7 @@ mod tests {
     #[test]
     fn test_flac_open_read_i16() {
         let flac_path = Path::new("resources/test.flac");
-        let flac_file =
-            FlacFile::open(flac_path).expect("Failed to open test FLAC file");
+        let flac_file = FlacFile::open(flac_path).expect("Failed to open test FLAC file");
 
         let audio = flac_file.read::<i16>().expect("Failed to read FLAC samples as i16");
 

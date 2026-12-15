@@ -15,7 +15,11 @@ use crate::ogg::page::PageWriter;
 fn new_serial() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
+    h.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    );
     h.finish() as u32
 }
 
@@ -89,10 +93,12 @@ where
     ///
     /// As [`new`](Self::new), and options out of range.
     pub fn with_options(mut writer: W, channels: u16, sample_rate: u32, options: EncoderOptions) -> Result<Self> {
-        let channels8 = u8::try_from(channels)
-            .ok()
-            .filter(|&c| c > 0)
-            .ok_or_else(|| Error::unsupported(Some(crate::Format::Ogg), format!("Vorbis stores 1 to 255 channels, not {channels}")))?;
+        let channels8 = u8::try_from(channels).ok().filter(|&c| c > 0).ok_or_else(|| {
+            Error::unsupported(
+                Some(crate::Format::Ogg),
+                format!("Vorbis stores 1 to 255 channels, not {channels}"),
+            )
+        })?;
         let encoder = VorbisEncoder::new(channels8, sample_rate, options).map_err(encode_error)?;
         let mut pages = PageWriter::new(new_serial(), PAGE_BODY);
         let mut out = Vec::with_capacity(PAGE_BODY * 2);
@@ -178,7 +184,9 @@ pub(crate) fn encode_error(e: ruvorbis::EncodeError) -> Error {
     match e {
         ruvorbis::EncodeError::InvalidOption(_)
         | ruvorbis::EncodeError::InvalidChannels
-        | ruvorbis::EncodeError::InvalidSampleRate => Error::unsupported(Some(crate::Format::Ogg), format!("Vorbis: {e}")),
+        | ruvorbis::EncodeError::InvalidSampleRate => {
+            Error::unsupported(Some(crate::Format::Ogg), format!("Vorbis: {e}"))
+        },
         _ => Error::invalid_input(format!("Vorbis: {e}")),
     }
 }

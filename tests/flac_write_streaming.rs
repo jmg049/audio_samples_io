@@ -214,16 +214,12 @@ fn unified_create_stream_to_explicit_format() {
     let audio = sine_wave::<i16>(440.0, Duration::from_secs_f64(0.03), sr, 0.5).expect("generate signal");
     let expected = audio.samples_per_channel().get();
 
-    for (format, ext, magic) in [
-        (Format::Wav, "wav", &b"RIFF"[..]),
-        (Format::Flac, "flac", &b"fLaC"[..]),
-    ] {
+    for (format, ext, magic) in [(Format::Wav, "wav", &b"RIFF"[..]), (Format::Flac, "flac", &b"fLaC"[..])] {
         let mut buf = Vec::new();
         {
             let cursor = Cursor::new(&mut buf);
             let opts = WriteOptions::new().format(format);
-            let mut writer =
-                create_stream_to::<_, i16>(cursor, channels!(1), sr, &opts).expect("create_stream_to");
+            let mut writer = create_stream_to::<_, i16>(cursor, channels!(1), sr, &opts).expect("create_stream_to");
             writer.write(&audio).expect("write");
             writer.finish().expect("finish");
         }

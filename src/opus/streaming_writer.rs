@@ -6,9 +6,7 @@ use audio_samples::{AudioSamples, traits::StandardSample};
 use ruopus::ogg::OggOpusStreamEncoder;
 
 use super::{DEFAULT_BITRATE, check_channels, check_rate, encode_options, interleave_f32, opus_error};
-use crate::{
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 /// Encodes audio to an Ogg Opus file a block of frames at a time, to any `Write`.
 ///

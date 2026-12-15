@@ -184,11 +184,7 @@ where
     }
 }
 
-impl<R> StreamedVorbisFile<R>
-where
-    R: ReadSeek,
-{
-}
+impl<R> StreamedVorbisFile<R> where R: ReadSeek {}
 
 impl<R> crate::traits::AudioReader for StreamedVorbisFile<R>
 where

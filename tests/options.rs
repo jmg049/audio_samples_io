@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests may panic on a failed check")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "tests may panic on a failed check"
+)]
 //! `ReadOptions` and `WriteOptions` through the 0.5 functions.
 
 use std::io::Cursor;
@@ -38,11 +43,23 @@ where
 {
     let full: AudioSamples<'static, T> = audio_samples_io::read(file).unwrap();
     assert_eq!(full.samples_per_channel().get(), frames);
-    for (start, end) in [(0, frames), (1, 2), (1000, 5000), (4095, 4097), (frames - 10, frames), (7, frames + 1000)] {
+    for (start, end) in [
+        (0, frames),
+        (1, 2),
+        (1000, 5000),
+        (4095, 4097),
+        (frames - 10, frames),
+        (7, frames + 1000),
+    ] {
         let opts = ReadOptions::new().frames(start as u64..end as u64);
         let part: AudioSamples<'static, T> = audio_samples_io::read_with(file, &opts).unwrap();
         let end = end.min(frames);
-        assert_eq!(part.samples_per_channel().get(), end - start, "{}: {start}..{end}", file.display());
+        assert_eq!(
+            part.samples_per_channel().get(),
+            end - start,
+            "{}: {start}..{end}",
+            file.display()
+        );
         assert_eq!(part.num_channels(), full.num_channels());
         assert_eq!(part.sample_rate(), full.sample_rate());
         assert_eq!(
@@ -54,7 +71,11 @@ where
 
         let bytes = std::fs::read(file).unwrap();
         let from: AudioSamples<'static, T> = audio_samples_io::read_from(Cursor::new(bytes), &opts).unwrap();
-        assert_eq!(from.to_interleaved_vec().into_vec(), slice(&full, start, end), "read_from {start}..{end}");
+        assert_eq!(
+            from.to_interleaved_vec().into_vec(),
+            slice(&full, start, end),
+            "read_from {start}..{end}"
+        );
     }
     let open_ended: AudioSamples<'static, T> =
         audio_samples_io::read_with(file, &ReadOptions::new().frames(100..)).unwrap();
@@ -62,7 +83,11 @@ where
 
     for bad in [frames as u64..frames as u64 + 5, 10..10] {
         let err = audio_samples_io::read_with::<_, T>(file, &ReadOptions::new().frames(bad.clone())).unwrap_err();
-        assert!(matches!(err, Error::InvalidInput(_)), "{}: {bad:?}: {err}", file.display());
+        assert!(
+            matches!(err, Error::InvalidInput(_)),
+            "{}: {bad:?}: {err}",
+            file.display()
+        );
     }
 }
 
@@ -161,7 +186,11 @@ fn encodings_store_the_type_asked_for() {
                 _ => continue,
             };
             let read: AudioSamples<'static, f32> = audio_samples_io::read(&file).unwrap();
-            assert_eq!(read.to_interleaved_vec(), expected.to_interleaved_vec(), "{ext} {encoding:?}");
+            assert_eq!(
+                read.to_interleaved_vec(),
+                expected.to_interleaved_vec(),
+                "{ext} {encoding:?}"
+            );
         }
     }
     for (encoding, bits) in [(Encoding::Pcm16, 16), (Encoding::Pcm24, 24)] {
@@ -183,7 +212,8 @@ fn encodings_store_the_type_asked_for() {
 fn a_codec_the_format_does_not_write_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let audio = signal(100, 1, 8000);
-    let err = audio_samples_io::write_with(path(&dir, "a.wav"), &audio, &WriteOptions::new().codec(Codec::Flac)).unwrap_err();
+    let err =
+        audio_samples_io::write_with(path(&dir, "a.wav"), &audio, &WriteOptions::new().codec(Codec::Flac)).unwrap_err();
     assert!(matches!(err, Error::Unsupported(_)), "{err}");
     audio_samples_io::write_with(path(&dir, "b.wav"), &audio, &WriteOptions::new().codec(Codec::Float)).unwrap();
     audio_samples_io::write_with(path(&dir, "c.flac"), &audio, &WriteOptions::new().codec(Codec::Flac)).unwrap();
@@ -198,7 +228,12 @@ fn flac_level_and_md5_options_apply() {
     audio_samples_io::write_with(&fast, &audio, &WriteOptions::new().flac_level(0)).unwrap();
     audio_samples_io::write_with(&best, &audio, &WriteOptions::new().flac_level(8)).unwrap();
     let size = |p: &Path| std::fs::metadata(p).unwrap().len();
-    assert!(size(&best) < size(&fast), "level 8 {} vs level 0 {}", size(&best), size(&fast));
+    assert!(
+        size(&best) < size(&fast),
+        "level 8 {} vs level 0 {}",
+        size(&best),
+        size(&fast)
+    );
     let a: AudioSamples<'static, i16> = audio_samples_io::read(&best).unwrap();
     assert_eq!(a.to_interleaved_vec(), audio.to_interleaved_vec());
 
@@ -266,9 +301,13 @@ fn streams_take_options() {
     let channels = NonZeroU32::new(2).unwrap();
     let rate = sample_rate!(44_100);
     let file = path(&dir, "s.wav");
-    let mut writer =
-        audio_samples_io::create_stream_with::<_, f32>(&file, channels, rate, &WriteOptions::new().encoding(Encoding::Pcm24))
-            .unwrap();
+    let mut writer = audio_samples_io::create_stream_with::<_, f32>(
+        &file,
+        channels,
+        rate,
+        &WriteOptions::new().encoding(Encoding::Pcm24),
+    )
+    .unwrap();
     writer.write(&audio).unwrap();
     writer.finish().unwrap();
     let info = audio_samples_io::info(&file).unwrap();
@@ -282,8 +321,9 @@ fn streams_take_options() {
 
     let err = audio_samples_io::open_stream_with(&file, &ReadOptions::new().frames(5..)).unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err}");
-    let err = audio_samples_io::create_stream_to::<_, f32>(Cursor::new(Vec::new()), channels, rate, &WriteOptions::new())
-        .unwrap_err();
+    let err =
+        audio_samples_io::create_stream_to::<_, f32>(Cursor::new(Vec::new()), channels, rate, &WriteOptions::new())
+            .unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err}");
 }
 
@@ -294,14 +334,29 @@ fn opus_bitrate_and_codec_options() {
     let audio = signal(48_000, 2, 48_000);
     let low = path(&dir, "low.opus");
     let high = path(&dir, "high.ogg");
-    audio_samples_io::write_with(&low, &audio, &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Constant(24_000))).unwrap();
-    audio_samples_io::write_with(&high, &audio, &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(1.0))).unwrap();
+    audio_samples_io::write_with(
+        &low,
+        &audio,
+        &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Constant(24_000)),
+    )
+    .unwrap();
+    audio_samples_io::write_with(
+        &high,
+        &audio,
+        &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(1.0)),
+    )
+    .unwrap();
     let size = |p: &Path| std::fs::metadata(p).unwrap().len();
     assert!(size(&low) * 4 < size(&high), "{} vs {}", size(&low), size(&high));
     let info = audio_samples_io::info(&high).unwrap();
     assert_eq!((info.format, info.codec), (Format::Ogg, Codec::Opus));
 
-    let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(1.5))).unwrap_err();
+    let err = audio_samples_io::write_with(
+        &low,
+        &audio,
+        &WriteOptions::new().bitrate(audio_samples_io::Bitrate::Quality(1.5)),
+    )
+    .unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err}");
     let err = audio_samples_io::write_with(&low, &audio, &WriteOptions::new().codec(Codec::Mp3)).unwrap_err();
     assert!(matches!(err, Error::Unsupported(_)), "{err}");
@@ -309,5 +364,11 @@ fn opus_bitrate_and_codec_options() {
     let at16k: AudioSamples<'static, f32> =
         audio_samples_io::read_with(&low, &ReadOptions::new().opus_rate(16_000)).unwrap();
     assert_eq!(at16k.sample_rate().get(), 16_000);
-    assert_eq!(audio_samples_io::info_with(&low, &ReadOptions::new().opus_rate(16_000)).unwrap().sample_rate.get(), 16_000);
+    assert_eq!(
+        audio_samples_io::info_with(&low, &ReadOptions::new().opus_rate(16_000))
+            .unwrap()
+            .sample_rate
+            .get(),
+        16_000
+    );
 }

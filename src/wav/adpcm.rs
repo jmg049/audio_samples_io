@@ -115,18 +115,13 @@ impl AdpcmDecoder {
             FormatCode::MsAdpcm => (Variant::Ms, ms_coefficients(fmt)?, "MS"),
             FormatCode::ImaAdpcm => (Variant::Ima, Vec::new(), "IMA"),
             other => {
-                return Err(Error::unsupported_format(format!(
-                    "not an ADPCM format: {other}"
-                )));
+                return Err(Error::unsupported_format(format!("not an ADPCM format: {other}")));
             },
         };
-        let spb = samples_per_block(fmt).ok_or_else(|| {
-            Error::unsupported_format(format!("{name} ADPCM fmt chunk missing wSamplesPerBlock"))
-        })?;
+        let spb = samples_per_block(fmt)
+            .ok_or_else(|| Error::unsupported_format(format!("{name} ADPCM fmt chunk missing wSamplesPerBlock")))?;
         if channels == 0 || block_align == 0 {
-            return Err(Error::unsupported_format(format!(
-                "invalid {name} ADPCM parameters"
-            )));
+            return Err(Error::unsupported_format(format!("invalid {name} ADPCM parameters")));
         }
         let header_len = match variant {
             // Per channel: 1 predictor index, 2 delta, 2 samp1, 2 samp2.
@@ -270,7 +265,7 @@ impl AdpcmDecoder {
         // Data is laid out in 4-byte (8-nibble) words, one channel per word, round-robin;
         // nibbles are low-then-high. Samples past the block's frame count are decoded but dropped.
         let words = &block[4 * channels..];
-        for (w, word) in words.chunks_exact(4).enumerate() {
+        for (w, word) in words.as_chunks::<4>().0.iter().enumerate() {
             let ch = w % channels;
             // The frame of this word's first sample: after the header's, 8 for each earlier word
             // of the channel.

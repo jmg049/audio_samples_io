@@ -145,7 +145,12 @@ fn files_go_through_the_format_independent_functions() {
 
     // write_with to memory gives the same bytes as the file.
     let mut bytes = Vec::new();
-    audio_samples_io::write_to(&mut bytes, &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Ogg)).expect("write_with");
+    audio_samples_io::write_to(
+        &mut bytes,
+        &audio,
+        &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Ogg),
+    )
+    .expect("write_with");
     assert_eq!(bytes, std::fs::read(&path).expect("file bytes"));
 }
 
@@ -281,7 +286,8 @@ fn format_independent_streaming_handles_opus() {
     let path = temp_path(&dir, "streamed.opus");
     let audio = tone(48_000, 1, 12_345);
 
-    let mut writer = audio_samples_io::create_stream::<_, i16>(&path, channels!(1), sample_rate!(48_000)).expect("create");
+    let mut writer =
+        audio_samples_io::create_stream::<_, i16>(&path, channels!(1), sample_rate!(48_000)).expect("create");
     assert!(matches!(writer, StreamedAudioWriter::Opus(_)));
     writer.write(&audio).expect("write");
     writer.finish().expect("finish");
@@ -289,8 +295,9 @@ fn format_independent_streaming_handles_opus() {
 
     let mut cursor = Cursor::new(Vec::new());
     let opts = audio_samples_io::WriteOptions::new().format(Format::Ogg);
-    let mut writer = audio_samples_io::create_stream_to::<_, f32>(&mut cursor, channels!(1), sample_rate!(48_000), &opts)
-        .expect("create_stream_to");
+    let mut writer =
+        audio_samples_io::create_stream_to::<_, f32>(&mut cursor, channels!(1), sample_rate!(48_000), &opts)
+            .expect("create_stream_to");
     writer.write(&audio).expect("write");
     writer.finish().expect("finish");
     assert_eq!(cursor.into_inner(), encode(&audio));
@@ -397,7 +404,12 @@ fn create_stream_writes_every_input_rate() {
         assert_eq!(read.samples_per_channel().get(), rate as usize / 2);
 
         let mut direct = Vec::new();
-        audio_samples_io::write_to(&mut direct, &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Ogg)).expect("write_with");
+        audio_samples_io::write_to(
+            &mut direct,
+            &audio,
+            &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Ogg),
+        )
+        .expect("write_with");
         assert_eq!(direct, encode(&audio));
     }
     let path = temp_path(&dir, "bad.opus");
@@ -516,7 +528,7 @@ fn decodes_files_from_libopus() {
     let audio = stereo.read::<f32>().expect("decode stereo");
     assert_eq!(audio.sample_rate().get(), 48_000, "the header records 48 kHz");
     let samples = planar(&audio);
-    for channel in samples.chunks_exact(48_000) {
+    for channel in samples.as_chunks::<48_000>().0 {
         let share = tone_share(&channel[4_800..], 440.0, 48_000);
         assert!(share > 0.95, "440 Hz share {share:.3}");
     }
@@ -541,7 +553,7 @@ fn header_rate_opus_cannot_decode_at_reads_at_48_khz() {
     let audio = file.read::<f32>().expect("decode");
     assert_eq!(audio.sample_rate().get(), 48_000);
     assert_eq!(audio.samples_per_channel().get(), 48_000);
-    for channel in planar(&audio).chunks_exact(48_000) {
+    for channel in planar(&audio).as_chunks::<48_000>().0 {
         let share = tone_share(&channel[4_800..], 440.0, 48_000);
         assert!(share > 0.95, "440 Hz share {share:.3}");
     }
@@ -654,7 +666,11 @@ fn the_48_khz_option_reads_every_file_at_48_khz() {
         let file = OpusFile::from_bytes_with_options(bytes.clone(), "mem.opus".into(), options).expect("parse");
         assert_eq!(file.opus_info().input_sample_rate, rate, "{case}");
         let opts = ReadOptions::new().opus_rate(48_000);
-        assert_eq!(header_info(&bytes, &opts).frames, Some((frames * scale) as u64), "{case}");
+        assert_eq!(
+            header_info(&bytes, &opts).frames,
+            Some((frames * scale) as u64),
+            "{case}"
+        );
         let whole = file.read::<f32>().expect("decode");
         assert_eq!(whole.sample_rate().get(), 48_000, "{case}");
         assert_eq!(whole.samples_per_channel().get(), frames * scale, "{case}");
@@ -670,7 +686,7 @@ fn the_48_khz_option_reads_every_file_at_48_khz() {
         let opened = OpusFile::open_with_read_options(&path, options).expect("open path");
         assert_eq!(opened.sample_rate(), 48_000, "{case}");
         let file = std::io::BufReader::new(std::fs::File::open(&path).expect("open"));
-        let streamed = StreamedOpusFile::with_options(file, path.clone(), options).expect("open streamed");
+        let streamed = StreamedOpusFile::with_options(file, path, options).expect("open streamed");
         assert_eq!(streamed.sample_rate(), 48_000, "{case}");
         assert_eq!(streamed.info().frames, Some((frames * scale) as u64), "{case}");
     }
@@ -699,7 +715,9 @@ fn read_options_pick_any_opus_rate() {
         };
         let err = OpusFile::from_bytes_with_options(bytes.clone(), "mem.opus".into(), options).expect_err("bad rate");
         assert!(err.to_string().contains("48000"), "{err}");
-        assert!(StreamedOpusFile::with_options(Cursor::new(bytes.clone()), std::path::PathBuf::new(), options).is_err());
+        assert!(
+            StreamedOpusFile::with_options(Cursor::new(bytes.clone()), std::path::PathBuf::new(), options).is_err()
+        );
     }
 }
 

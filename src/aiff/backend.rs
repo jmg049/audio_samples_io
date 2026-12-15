@@ -5,14 +5,14 @@ use std::io::{BufReader, BufWriter, Write};
 
 use audio_samples::{AudioSamples, traits::StandardSample};
 
+use crate::WriteSeek;
 use crate::aiff::{AiffFile, StreamedAiffFile, StreamedAiffWriter, write_aiff};
 use crate::error::Result;
+use crate::options::{Encoding, ReadOptions, WriteOptions, encoding_for, with_encoding};
+use crate::registry::read_stream_range;
 use crate::registry::{Backend, Source};
 use crate::streaming::{StreamedAudioReader, StreamedAudioWriter};
 use crate::traits::AudioFileRead;
-use crate::options::{Encoding, ReadOptions, WriteOptions, encoding_for, with_encoding};
-use crate::registry::read_stream_range;
-use crate::WriteSeek;
 
 /// The AIFF backend.
 pub(crate) struct AiffBackend;

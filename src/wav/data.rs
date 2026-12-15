@@ -46,7 +46,11 @@ impl<'a> DataChunk<'a> {
     }
 
     #[cfg(feature = "numpy")]
-    pub(crate) const fn total_frames(&self, sample_type: crate::types::ValidatedSampleType, num_channels: std::num::NonZeroU32) -> usize {
+    pub(crate) const fn total_frames(
+        &self,
+        sample_type: crate::types::ValidatedSampleType,
+        num_channels: std::num::NonZeroU32,
+    ) -> usize {
         let total_samples = self.total_samples(sample_type);
         let num_channels = num_channels.get() as usize;
         total_samples / num_channels

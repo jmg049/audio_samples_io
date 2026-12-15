@@ -20,11 +20,7 @@ const SUBFORMAT_GUID_TAIL: [u8; 12] = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00,
 
 /// The fmt chunk's block align and byte rate for `channels` samples of `bytes_per_sample` bytes
 /// at `sample_rate`, or an error when they do not fit its 16 and 32-bit fields.
-pub(crate) fn block_align_and_byte_rate(
-    channels: u16,
-    bytes_per_sample: u16,
-    sample_rate: u32,
-) -> Result<(u16, u32)> {
+pub(crate) fn block_align_and_byte_rate(channels: u16, bytes_per_sample: u16, sample_rate: u32) -> Result<(u16, u32)> {
     let block_align = u16::try_from(u32::from(channels) * u32::from(bytes_per_sample));
     let byte_rate = block_align
         .ok()
@@ -192,11 +188,7 @@ pub fn build_wav_header(
 /// non-standard but widely readable — including by this crate's own reader, which clamps such
 /// size fields to the bytes actually present. Prefer [`build_wav_header`] whenever the frame
 /// count *is* known.
-pub fn build_wav_header_infinite(
-    channels: u16,
-    sample_rate: u32,
-    sample_type: ValidatedSampleType,
-) -> Result<Vec<u8>> {
+pub fn build_wav_header_infinite(channels: u16, sample_rate: u32, sample_type: ValidatedSampleType) -> Result<Vec<u8>> {
     let mut header = Vec::with_capacity(wav_header_len(channels, sample_type));
     header.extend_from_slice(b"RIFF");
     header.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());

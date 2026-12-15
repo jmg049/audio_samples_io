@@ -28,7 +28,10 @@
 )]
 // The seed builders and parser cases are shared by format families that each feature gates; with
 // some formats off, some of them go unused.
-#![cfg_attr(not(feature = "opus"), allow(dead_code, unused_imports, unused_variables, unused_mut))]
+#![cfg_attr(
+    not(feature = "opus"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut)
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
@@ -408,7 +411,12 @@ fn ds64_rf64(samples: &[u8], channels: u16) -> Vec<u8> {
 
 fn written<T: StandardSample + 'static>(audio: &AudioSamples<'_, T>, format: audio_samples_io::Format) -> Vec<u8> {
     let mut out = Vec::new();
-    audio_samples_io::write_to(Cursor::new(&mut out), audio, &audio_samples_io::WriteOptions::new().format(format)).unwrap();
+    audio_samples_io::write_to(
+        Cursor::new(&mut out),
+        audio,
+        &audio_samples_io::WriteOptions::new().format(format),
+    )
+    .unwrap();
     out
 }
 
@@ -453,7 +461,9 @@ fn wav_seeds() -> Vec<Seed> {
         }],
     };
     let mut with_meta = Vec::new();
-    let opts = audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav).wav_metadata(meta);
+    let opts = audio_samples_io::WriteOptions::new()
+        .format(audio_samples_io::Format::Wav)
+        .wav_metadata(meta);
     audio_samples_io::write_to(Cursor::new(&mut with_meta), &audio_i16(1, 60, 8000), &opts).unwrap();
     let hl = with_meta.len();
     push("wav with LIST and cue", with_meta, hl.min(512));
@@ -556,8 +566,10 @@ fn flac_seeds() -> Vec<Seed> {
     let silence = AudioSamples::new_mono(ndarray::Array1::<i16>::zeros(500), NonZeroU32::new(8000).unwrap()).unwrap();
     flac("flac silence", one(&silence, CompressionLevel::DEFAULT));
     let noisy: Vec<i16> = noise(800, 9)
-        .chunks_exact(2)
-        .map(|p| i16::from_le_bytes([p[0], p[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&p| i16::from_le_bytes(p))
         .collect();
     let noisy = AudioSamples::new_mono(ndarray::Array1::from(noisy), NonZeroU32::new(8000).unwrap()).unwrap();
     flac("flac noise", one(&noisy, CompressionLevel::DEFAULT));
@@ -1035,7 +1047,9 @@ fn wav_specific(case: &str, path: &Path, bytes: &[u8], rng: &mut Rng) {
         }
     });
     guard(case, "open_stream_from", || {
-        if let Ok(mut s) = audio_samples_io::open_stream_from(Cursor::new(bytes), &audio_samples_io::ReadOptions::default()) {
+        if let Ok(mut s) =
+            audio_samples_io::open_stream_from(Cursor::new(bytes), &audio_samples_io::ReadOptions::default())
+        {
             drive(&mut s, case, bytes.len(), rng);
         }
     });
@@ -1142,7 +1156,11 @@ fn ogg_crc(data: &[u8]) -> u32 {
     for &b in data {
         crc ^= u32::from(b) << 24;
         for _ in 0..8 {
-            crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04C1_1DB7 } else { crc << 1 };
+            crc = if crc & 0x8000_0000 != 0 {
+                (crc << 1) ^ 0x04C1_1DB7
+            } else {
+                crc << 1
+            };
         }
     }
     crc
@@ -1182,7 +1200,10 @@ fn vorbis_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
     // As mutated (most corruptions fail a page CRC), and with the CRCs made valid again, so the
     // corruption reaches the Vorbis headers, packets and granule positions.
     let fixed = fix_ogg_crcs(bytes);
-    for (entry, data) in [("StreamedVorbisFile", bytes), ("StreamedVorbisFile, CRCs fixed", &fixed[..])] {
+    for (entry, data) in [
+        ("StreamedVorbisFile", bytes),
+        ("StreamedVorbisFile, CRCs fixed", &fixed[..]),
+    ] {
         guard(case, entry, || {
             if let Ok(mut s) = StreamedVorbisFile::new(Cursor::new(data)) {
                 let _ = s.info();
@@ -1600,11 +1621,7 @@ fn parser_fuzz() {
 fn writer_fuzz() {
     use audio_samples_io::Format;
     let mut rng = Rng::new(base_seed() ^ 0x7777);
-    let formats = [
-        Format::Wav,
-        Format::Flac,
-        Format::Aiff,
-    ];
+    let formats = [Format::Wav, Format::Flac, Format::Aiff];
     for i in 0..(300 * scale()) {
         let case = format!("writers {i}");
         *lock(progress()) = (u64::MAX / 2 - i as u64, Instant::now());
@@ -1642,16 +1659,32 @@ fn writer_fuzz() {
         };
         for &format in &formats {
             guard(&case, &format!("write {format:?} i32"), || {
-                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio, &audio_samples_io::WriteOptions::new().format(format));
+                let _ = audio_samples_io::write_to(
+                    Cursor::new(Vec::new()),
+                    &audio,
+                    &audio_samples_io::WriteOptions::new().format(format),
+                );
             });
             guard(&case, &format!("write {format:?} i16"), || {
-                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio.to_format::<i16>(), &audio_samples_io::WriteOptions::new().format(format));
+                let _ = audio_samples_io::write_to(
+                    Cursor::new(Vec::new()),
+                    &audio.to_format::<i16>(),
+                    &audio_samples_io::WriteOptions::new().format(format),
+                );
             });
             guard(&case, &format!("write {format:?} f32"), || {
-                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio.to_format::<f32>(), &audio_samples_io::WriteOptions::new().format(format));
+                let _ = audio_samples_io::write_to(
+                    Cursor::new(Vec::new()),
+                    &audio.to_format::<f32>(),
+                    &audio_samples_io::WriteOptions::new().format(format),
+                );
             });
             guard(&case, &format!("write {format:?} I24"), || {
-                let _ = audio_samples_io::write_to(Cursor::new(Vec::new()), &audio.to_format::<I24>(), &audio_samples_io::WriteOptions::new().format(format));
+                let _ = audio_samples_io::write_to(
+                    Cursor::new(Vec::new()),
+                    &audio.to_format::<I24>(),
+                    &audio_samples_io::WriteOptions::new().format(format),
+                );
             });
         }
         #[cfg(feature = "opus")]
@@ -1685,7 +1718,8 @@ fn writer_fuzz() {
             let opts = audio_samples_io::WriteOptions::new().buffer_bytes([0, 1, 3, 4096][rng.below(4)]);
             let dir = std::env::temp_dir().join(format!("asio_hostile_{}.wav", std::process::id()));
             let _ = audio_samples_io::write_with(&dir, &audio, &opts);
-            let _ = audio_samples_io::write_with(&dir, &audio, &opts.clone().encoding(audio_samples_io::Encoding::Pcm8));
+            let _ =
+                audio_samples_io::write_with(&dir, &audio, &opts.clone().encoding(audio_samples_io::Encoding::Pcm8));
             let _ = audio_samples_io::write_with(&dir, &audio, &opts.encoding(audio_samples_io::Encoding::Pcm24));
             let _ = std::fs::remove_file(&dir);
         });
@@ -1760,8 +1794,10 @@ fn parallel_flac_decode_ignores_frame_numbers_outside_the_stream() {
     // Noise barely compresses: 600 000 samples give some 1.2 MB of frames, enough for the
     // stream to be divided between several threads.
     let samples: Vec<i16> = noise(1_200_000, 11)
-        .chunks_exact(2)
-        .map(|p| i16::from_le_bytes([p[0], p[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&p| i16::from_le_bytes(p))
         .collect();
     let audio = AudioSamples::new_mono(ndarray::Array1::from(samples), NonZeroU32::new(44_100).unwrap()).unwrap();
     let mut bytes = Vec::new();

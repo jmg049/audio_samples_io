@@ -70,6 +70,10 @@ jobs:
           # Each codec alone, so a cfg gate that leans on another codec fails here.
           - name: opus-only
             flags: "--no-default-features --features opus"
+          - name: mp3-only
+            flags: "--no-default-features --features mp3"
+          - name: vorbis-only
+            flags: "--no-default-features --features vorbis"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

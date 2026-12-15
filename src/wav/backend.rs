@@ -260,7 +260,5 @@ where
     // SAFETY: T is a plain numeric type and the read wrote every byte of the first
     // `total_samples` values.
     unsafe { vec.set_len(total_samples) };
-    Ok(non_empty_slice::NonEmptyVec::try_from(vec)
-        .ok()
-        .map(|nev| (nev, info)))
+    Ok(non_empty_slice::NonEmptyVec::try_from(vec).ok().map(|nev| (nev, info)))
 }

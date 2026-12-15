@@ -61,7 +61,12 @@ fn every_format_reads_the_same_samples_as_a_whole_file_read() {
 fn reader_variants_wrap_in_memory_sources() {
     let audio = stereo_i16(500);
     let mut bytes = Vec::new();
-    audio_samples_io::write_to(&mut bytes, &audio, &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav)).expect("write");
+    audio_samples_io::write_to(
+        &mut bytes,
+        &audio,
+        &audio_samples_io::WriteOptions::new().format(audio_samples_io::Format::Wav),
+    )
+    .expect("write");
     let wav = audio_samples_io::wav::StreamedWavFile::new(std::io::Cursor::new(bytes)).expect("open");
     let mut stream = StreamedAudioReader::Wav(wav);
     assert_eq!(read_all(&mut stream, 100), audio.to_interleaved_vec().into_vec());

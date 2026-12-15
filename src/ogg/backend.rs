@@ -43,7 +43,12 @@ fn read_route(head: &[u8]) -> Result<Route> {
                 format!("this Ogg file holds {} and no audio stream", codec.name()),
             ));
         },
-        None => return Err(Error::malformed(Some(Format::Ogg), "no valid Ogg page at the start of the file")),
+        None => {
+            return Err(Error::malformed(
+                Some(Format::Ogg),
+                "no valid Ogg page at the start of the file",
+            ));
+        },
     };
     available(route)
 }
@@ -102,7 +107,9 @@ macro_rules! route {
             #[cfg(feature = "vorbis")]
             Route::Vorbis => $vorbis,
             #[allow(unreachable_patterns)]
-            other => Err(available(other).err().unwrap_or_else(|| crate::registry::not_supported(Some(Format::Ogg)))),
+            other => Err(available(other)
+                .err()
+                .unwrap_or_else(|| crate::registry::not_supported(Some(Format::Ogg)))),
         }
     };
 }
@@ -243,7 +250,9 @@ mod vorbis {
     }
 
     #[cfg(feature = "numpy")]
-    pub(super) fn read_interleaved<T>(src: Source<'_>) -> Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
+    pub(super) fn read_interleaved<T>(
+        src: Source<'_>,
+    ) -> Result<(non_empty_slice::NonEmptyVec<T>, crate::BaseAudioInfo)>
     where
         T: StandardSample + 'static,
     {

@@ -154,11 +154,7 @@ where
     /// Returns an error if the buffer's rate is not [`sample_rate`](Self::sample_rate) or it does
     /// not have the stream's channel count (the buffer and position are then unchanged), or if
     /// decoding fails.
-    pub fn read_frames_into<T>(
-        &mut self,
-        buffer: &mut AudioSamples<'_, T>,
-        frame_count: NonZeroUsize,
-    ) -> Result<usize>
+    pub fn read_frames_into<T>(&mut self, buffer: &mut AudioSamples<'_, T>, frame_count: NonZeroUsize) -> Result<usize>
     where
         T: StandardSample + 'static,
     {
@@ -190,10 +186,6 @@ where
     }
 }
 
-impl<R> StreamedOpusFile<R>
-where
-    R: ReadSeek,
-{
-}
+impl<R> StreamedOpusFile<R> where R: ReadSeek {}
 
 crate::traits::impl_audio_reader!(StreamedOpusFile, audio_info);

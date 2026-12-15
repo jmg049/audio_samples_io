@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use audio_samples::{AudioSamples, I24, traits::StandardSample};
 
 use crate::aiff::extended::{decode_extended, encode_extended};
-use crate::error::{Error, Result, ErrorPosition, bytes_at};
+use crate::error::{Error, ErrorPosition, Result, bytes_at};
 use crate::traits::{AudioFile, AudioFileRead};
 use crate::types::{AudioDataSource, ValidatedSampleType};
 
@@ -76,11 +76,7 @@ pub(crate) fn resolve_encoding(
 
 /// Checks that a frame of `channels` samples of `sample_type` and its byte rate fit the fields
 /// [`BaseAudioInfo`] reports them in, so `base_info` can compute them without overflow.
-pub(crate) fn check_frame_size(
-    channels: u16,
-    sample_type: ValidatedSampleType,
-    sample_rate: NonZeroU32,
-) -> Result<()> {
+pub(crate) fn check_frame_size(channels: u16, sample_type: ValidatedSampleType, sample_rate: NonZeroU32) -> Result<()> {
     let block_align = u32::from(channels) * sample_type.bytes_per_sample().get() as u32;
     if block_align > u32::from(u16::MAX) || u64::from(block_align) * u64::from(sample_rate.get()) > u64::from(u32::MAX)
     {
@@ -269,9 +265,8 @@ impl<'a> AiffFile<'a> {
                 "COMM declares zero channels",
             ));
         }
-        let sample_rate = NonZeroU32::new(rate.round() as u32).ok_or_else(|| {
-            Error::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz"))
-        })?;
+        let sample_rate = NonZeroU32::new(rate.round() as u32)
+            .ok_or_else(|| Error::corrupted_data_simple("Invalid sample rate", format!("COMM declares {rate} Hz")))?;
 
         let (encoding, sample_type) = resolve_encoding(&compression, bits_per_sample)?;
         check_frame_size(channels, sample_type, sample_rate)?;

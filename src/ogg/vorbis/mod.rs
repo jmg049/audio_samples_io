@@ -33,7 +33,6 @@ pub mod writer;
 
 use std::io::{Read, Seek, Write};
 
-
 use audio_samples::{AudioSamples, traits::StandardSample};
 use ruvorbis::{EncoderOptions, RateControl};
 
@@ -117,7 +116,11 @@ where
         .as_slice_mut()
         .ok_or_else(|| Error::invalid_input("output buffer is not contiguous"))?;
     let permit = crate::fastio::ThreadsPermit::try_acquire();
-    let threads = permit.threads(crate::fastio::decode_threads().min(data.len() / MIN_BYTES_PER_THREAD).max(1));
+    let threads = permit.threads(
+        crate::fastio::decode_threads()
+            .min(data.len() / MIN_BYTES_PER_THREAD)
+            .max(1),
+    );
     let parallel_ok = threads > 1 && read_parallel(&stream, data, planar, frames, threads);
     drop(permit);
     if !parallel_ok {
@@ -136,7 +139,13 @@ where
 
 /// Decodes `frames` frames of `stream` into `planar` on `threads` threads. False if any thread
 /// failed to decode its whole range.
-fn read_parallel<T>(stream: &VorbisStream<std::io::Cursor<&[u8]>>, data: &[u8], planar: &mut [T], frames: usize, threads: usize) -> bool
+fn read_parallel<T>(
+    stream: &VorbisStream<std::io::Cursor<&[u8]>>,
+    data: &[u8],
+    planar: &mut [T],
+    frames: usize,
+    threads: usize,
+) -> bool
 where
     T: StandardSample,
 {
@@ -218,7 +227,8 @@ where
 {
     let channels = u16::try_from(audio.num_channels().get())
         .map_err(|_| Error::unsupported(Some(Format::Ogg), "Vorbis stores at most 255 channels"))?;
-    let mut w = StreamedVorbisWriter::with_options(writer, channels, audio.sample_rate().get(), encoder_options(opts)?)?;
+    let mut w =
+        StreamedVorbisWriter::with_options(writer, channels, audio.sample_rate().get(), encoder_options(opts)?)?;
     let view = crate::types::channel_frame_view(audio);
     let frames = view.ncols();
     let mut start = 0;
