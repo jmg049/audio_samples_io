@@ -75,10 +75,10 @@ impl ReadOptions {
         self
     }
 
-    /// MP3: whether to remove the encoder delay and padding the file records (default `true`),
+    /// MP3 and MP4: whether to remove the encoder delay and padding the file records (default `true`),
     /// so that a read gives exactly the samples the encoder was given, as ffmpeg and soundfile
     /// do. `false` gives every sample the decoder produces, including the decoder's own delay.
-    /// Files that record no delay are read whole either way. Ogg Vorbis is always trimmed to its
+    /// Files that record no delay, ADTS among them, are read whole either way. Ogg Vorbis is always trimmed to its
     /// granule positions, which are part of the Vorbis mapping rather than optional metadata.
     #[must_use]
     pub fn gapless(mut self, gapless: bool) -> Self {
@@ -90,7 +90,7 @@ impl ReadOptions {
         self.format
     }
 
-    #[cfg_attr(not(feature = "mp3"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "mp3", feature = "aac")), allow(dead_code))]
     pub(crate) const fn is_gapless(&self) -> bool {
         !self.raw_output
     }
@@ -165,11 +165,11 @@ impl Encoding {
 /// One shape for every lossy codec. Each codec maps it onto its own controls; a codec without a
 /// mode uses the nearest it has, as the table says.
 ///
-/// | | Opus | MP3 | Vorbis | AAC (as it arrives) |
+/// | | Opus | MP3 | Vorbis | AAC |
 /// |---|---|---|---|---|
 /// | `Constant(b)` | `b` bits/s | the MPEG bit rate nearest `b` (32 to 320 kb/s at 32 to 48 kHz, 8 to 160 kb/s below) | average `b` bits/s with `b` as a hard ceiling | constant bit rate `b` |
-/// | `Average(b)` | `b` bits/s | average bit rate `b`, in the same range | average `b` bits/s | average bit rate `b` |
-/// | `Quality(q)` | 16 kb/s per channel at `q = 0` to 160 kb/s per channel at `q = 1`, linearly | VBR quality `round(9 (1 - q))` on LAME's `-V` scale: `q = 1` is `-V 0`, `q = 0` is `-V 9` | quality `-1 + 11 q` on the `oggenc -q` scale: `q = 0` is -1, `q = 1` is 10 | the codec's quality scale, `q = 0` its smallest setting and `q = 1` its best |
+/// | `Average(b)` | `b` bits/s | average bit rate `b`, in the same range | average `b` bits/s | as `Constant` |
+/// | `Quality(q)` | 16 kb/s per channel at `q = 0` to 160 kb/s per channel at `q = 1`, linearly | VBR quality `round(9 (1 - q))` on LAME's `-V` scale: `q = 1` is `-V 0`, `q = 0` is `-V 9` | quality `-1 + 11 q` on the `oggenc -q` scale: `q = 0` is -1, `q = 1` is 10 | quality `round(1 + 9 q)` on ruaac's scale of 1 to 10, about 60 to 350 kb/s for stereo music |
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Bitrate {
@@ -263,7 +263,8 @@ impl WriteOptions {
     }
 
     /// Lossy codecs: the bit rate or quality. Opus defaults to 64 kb/s, MP3 to 128 kb/s
-    /// constant (64 kb/s for mono, half these below 32 kHz), Vorbis to quality 5.
+    /// constant (64 kb/s for mono, half these below 32 kHz), Vorbis to quality 5, and AAC to
+    /// 64 kb/s for each channel (half that below 32 kHz).
     #[must_use]
     pub fn bitrate(mut self, bitrate: Bitrate) -> Self {
         self.bitrate = Some(bitrate);
@@ -337,7 +338,10 @@ impl WriteOptions {
         self.encoding
     }
 
-    #[cfg_attr(not(any(feature = "opus", feature = "mp3")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "opus", feature = "mp3", feature = "vorbis", feature = "aac")),
+        allow(dead_code)
+    )]
     pub(crate) const fn get_bitrate(&self) -> Option<Bitrate> {
         self.bitrate
     }

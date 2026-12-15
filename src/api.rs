@@ -155,13 +155,15 @@ where
 }
 
 /// Writes audio to a file, in the format the path's extension names (`.wav`, `.flac`,
-/// `.aif`/`.aiff`, `.opus`/`.ogg`, `.mp3`).
+/// `.aif`/`.aiff`, `.opus`/`.ogg`, `.mp3`, `.m4a`/`.mp4`, `.aac`).
 ///
 /// WAV and AIFF store the audio's own sample type; FLAC stores 16 bits for `i16` audio and 24
 /// bits otherwise; Opus encodes at 64 kb/s and takes audio at 8, 12, 16, 24 or 48 kHz with one or
 /// two channels (other audio is an error, not resampled); Ogg files are Opus unless
 /// [`WriteOptions::codec`] asks for Vorbis; MP3 encodes at 128 kb/s (64 kb/s mono, half these
-/// below 32 kHz) and takes one or two channels at the nine MPEG sample rates. [`write_with`]
+/// below 32 kHz) and takes one or two channels at the nine MPEG sample rates; AAC (`.m4a`, `.mp4`
+/// and `.aac`) encodes at 64 kb/s for each channel (half that below 32 kHz) and takes 1 to 6 or 8
+/// channels at the AAC sample rates. [`write_with`]
 /// changes any of these. An existing file is replaced.
 ///
 /// ```no_run

@@ -62,9 +62,14 @@ impl<'p> Source<'p> {
     }
 
     /// The format of the file: from its first bytes, or from the extension when they match no
-    /// known signature.
+    /// known signature. An ID3 tag in front of the audio means MP3 unless the file is named as
+    /// ADTS, which carries one too.
     pub(crate) fn format(&self) -> Option<Format> {
-        Format::detect(self.head()).or_else(|| Format::from_path(self.path))
+        let named = Format::from_path(self.path);
+        match Format::detect(self.head()) {
+            Some(Format::Mp3) if named == Some(Format::Adts) && self.head().starts_with(b"ID3") => named,
+            found => found.or(named),
+        }
     }
 
     /// The file's length in bytes.
@@ -380,6 +385,8 @@ macro_rules! dispatch {
             builtin [Ogg => $crate::ogg::backend::OggBackend]
             // Codec crates, each behind its feature.
             feature ["mp3", Mp3 => $crate::mp3::backend::Mp3Backend]
+            feature ["aac", Mp4 => $crate::aac::backend::Mp4Backend]
+            feature ["aac", Adts => $crate::aac::backend::AdtsBackend]
         )
     };
     (@arms ($format:expr) ($B:ident) ($body:expr)

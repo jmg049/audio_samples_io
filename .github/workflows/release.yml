@@ -73,7 +73,8 @@ jobs:
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
-      - run: cargo test --features full
+      - run: cargo test --features full,he-aac
+      - run: cargo test --features full --test aac
 
   dry-run:
     if: github.event_name == 'workflow_dispatch' && inputs.dry_run

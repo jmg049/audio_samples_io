@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use audio_samples::{AudioSamples, traits::StandardSample};
 use rump3::{Decoder, FrameHeader, FrameRecord, MAX_SAMPLES_PER_FRAME, VbrHeader, VbrKind};
 
-use super::source::{MARGIN, Scan, Window, audio_end, leading_underflow, next_frame, no_frames, skip_id3v2};
+use super::source::{MARGIN, Scan, audio_end, leading_underflow, next_frame, no_frames, skip_id3v2};
 use crate::error::{Error, Result};
 use crate::format::{Codec, Format};
 use crate::info::{AudioInfo, ChannelLayout, FormatDetails, Mp3ChannelMode, Mp3Details, MpegVersion};
 use crate::types::{BaseAudioInfo, ValidatedSampleType};
+use crate::window::Window;
 use crate::{ReadOptions, ReadSeek};
 
 /// Frames scanned at open to find the frames whose bit-reservoir data is missing.

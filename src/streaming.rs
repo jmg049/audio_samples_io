@@ -1,12 +1,12 @@
 //! One streaming reader type and one streaming writer type for every format.
 //!
-//! [`StreamedAudioReader`] reads a WAV, FLAC, AIFF, MP3, Ogg Opus or Ogg Vorbis stream, and
+//! [`StreamedAudioReader`] reads a WAV, FLAC, AIFF, MP3, AAC, Ogg Opus or Ogg Vorbis stream, and
 //! [`open_stream`](crate::open_stream) opens one from a path, finding the format from the file's
 //! first bytes. It implements [`AudioReader`](crate::AudioReader), so it can both seek and decode
 //! samples with [`read_into`](crate::AudioReader::read_into).
 //!
-//! [`StreamedAudioWriter`] writes a file frame block by frame block, in WAV, FLAC, AIFF, MP3, Ogg
-//! Opus or Ogg Vorbis, so code that streams audio out does not depend on the format.
+//! [`StreamedAudioWriter`] writes a file frame block by frame block, in WAV, FLAC, AIFF, MP3, AAC,
+//! Ogg Opus or Ogg Vorbis, so code that streams audio out does not depend on the format.
 //! [`create_stream`](crate::create_stream) chooses the format from the file extension and
 //! [`create_stream_with`](crate::create_stream_with) takes it from the options. It implements
 //! [`AudioWriter`](crate::AudioWriter): each call to [`write`](crate::AudioWriter::write) encodes
@@ -63,6 +63,9 @@ where
     /// A streamed Ogg Vorbis reader.
     #[cfg(feature = "vorbis")]
     Vorbis(crate::ogg::StreamedVorbisFile<R>),
+    /// A streamed AAC reader (MP4 or ADTS).
+    #[cfg(feature = "aac")]
+    Aac(crate::aac::StreamedAacFile<R>),
 }
 
 /// Runs `$body` with `$r` bound to the reader inside any variant of `StreamedAudioReader`.
@@ -78,6 +81,8 @@ macro_rules! each_reader {
             StreamedAudioReader::Mp3($r) => $body,
             #[cfg(feature = "vorbis")]
             StreamedAudioReader::Vorbis($r) => $body,
+            #[cfg(feature = "aac")]
+            StreamedAudioReader::Aac($r) => $body,
         }
     };
 }
@@ -135,6 +140,9 @@ where
     /// A streaming Ogg Vorbis writer.
     #[cfg(feature = "vorbis")]
     Vorbis(crate::ogg::StreamedVorbisWriter<W>),
+    /// A streaming AAC writer (MP4 or ADTS).
+    #[cfg(feature = "aac")]
+    Aac(crate::aac::StreamedAacWriter<W>),
 }
 
 impl<R> crate::traits::AudioReader for StreamedAudioReader<R>
@@ -176,6 +184,8 @@ macro_rules! each_writer {
             StreamedAudioWriter::Mp3($w) => $body,
             #[cfg(feature = "vorbis")]
             StreamedAudioWriter::Vorbis($w) => $body,
+            #[cfg(feature = "aac")]
+            StreamedAudioWriter::Aac($w) => $body,
         }
     };
 }

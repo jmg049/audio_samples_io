@@ -41,6 +41,10 @@ impl ChannelLayout {
     pub const SIDE_LEFT: u32 = 0x200;
     /// Side right.
     pub const SIDE_RIGHT: u32 = 0x400;
+    /// Top front left.
+    pub const TOP_FRONT_LEFT: u32 = 0x1000;
+    /// Top front right.
+    pub const TOP_FRONT_RIGHT: u32 = 0x4000;
 
     /// One channel: front centre.
     pub const MONO: ChannelLayout = ChannelLayout(Self::FRONT_CENTER);
@@ -154,6 +158,8 @@ pub enum FormatDetails {
     Mp3(Mp3Details),
     /// Ogg Vorbis.
     Vorbis(VorbisDetails),
+    /// AAC, in MP4 or ADTS.
+    Aac(AacDetails),
 }
 
 /// The WAV header fields beyond [`AudioInfo`].
@@ -268,6 +274,27 @@ pub struct VorbisDetails {
     pub block_sizes: (u16, u16),
     /// Links in a chained stream: 1 for an ordinary file.
     pub links: u32,
+}
+
+/// The AAC stream's properties beyond [`AudioInfo`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AacDetails {
+    /// Whether the stream is HE-AAC: AAC-LC at half the rate with spectral band replication (SBR),
+    /// which reads apply.
+    pub sbr: bool,
+    /// Whether the stream is HE-AAC v2: one coded channel that parametric stereo makes into two.
+    pub parametric_stereo: bool,
+    /// Samples the encoder added at the start, where the file records them (MP4 only).
+    pub encoder_delay: Option<u64>,
+    /// Samples the encoder added at the end, where the file records them (MP4 only).
+    pub padding: Option<u64>,
+    /// Whether reads remove the encoder delay and padding, so that they give exactly the samples
+    /// the encoder was given. True when the file records them and
+    /// [`ReadOptions::gapless`](crate::ReadOptions::gapless) is left on.
+    pub gapless: bool,
+    /// Whether the MP4 file is fragmented.
+    pub fragmented: bool,
 }
 
 #[cfg(test)]

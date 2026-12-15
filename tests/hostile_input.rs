@@ -741,6 +741,53 @@ fn mp3_seeds() -> Vec<Seed> {
     seeds
 }
 
+/// Short files, as AAC takes long to decode in a debug build: MP4 with the index first and last,
+/// and an ADTS stream. The fields of the MP4 index are swept in `src/aac/demux.rs`.
+#[cfg(feature = "aac")]
+fn aac_seeds() -> Vec<Seed> {
+    use audio_samples_io::{AudioWriter as _, Format, WriteOptions};
+    let mono = audio_i16(1, 900, 16_000).to_format::<f32>();
+    let whole = |format| {
+        let mut bytes = Vec::new();
+        audio_samples_io::write_to(&mut bytes, &mono, &WriteOptions::new().format(format)).unwrap();
+        bytes
+    };
+    let mut writer = audio_samples_io::create_stream_to::<_, f32>(
+        Cursor::new(Vec::new()),
+        mono.num_channels(),
+        mono.sample_rate(),
+        &WriteOptions::new().format(Format::Mp4),
+    )
+    .unwrap();
+    writer.write(&mono).unwrap();
+    let index_last = writer.finish().unwrap().into_inner();
+    [
+        ("aac mp4", "m4a", whole(Format::Mp4), 60),
+        ("aac mp4 index last", "m4a", index_last, 60),
+        ("aac adts", "aac", whole(Format::Adts), 20),
+        (
+            "he-aac mp4",
+            "m4a",
+            include_bytes!("../resources/fdk_he_aac_stereo_44100.m4a").to_vec(),
+            20,
+        ),
+        (
+            "he-aac v2 adts",
+            "aac",
+            include_bytes!("../resources/fdk_he_aac_v2_48000.aac").to_vec(),
+            20,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, ext, bytes, header_len)| Seed {
+        name: name.into(),
+        ext,
+        bytes,
+        header_len,
+    })
+    .collect()
+}
+
 #[cfg(feature = "vorbis")]
 fn vorbis_seeds() -> Vec<Seed> {
     let mut seeds = Vec::new();
@@ -1149,6 +1196,25 @@ fn mp3_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
     });
 }
 
+#[cfg(feature = "aac")]
+fn aac_specific(case: &str, _path: &Path, bytes: &[u8], rng: &mut Rng) {
+    use audio_samples_io::{AudioReader, Format, ReadOptions, aac::StreamedAacFile};
+    for format in [Format::Mp4, Format::Adts] {
+        guard(case, "StreamedAacFile", || {
+            let opts = ReadOptions::new().format(format).gapless(rng.below(2) == 0);
+            if let Ok(mut s) = StreamedAacFile::with_options(Cursor::new(bytes), PathBuf::new(), &opts) {
+                let _ = s.seek(rng.below(100_000) as u64);
+                drive(&mut s, case, bytes.len(), rng);
+            }
+        });
+    }
+    guard(case, "aac read_from range", || {
+        let a = rng.below(5000) as u64;
+        let opts = ReadOptions::new().frames(a..a + rng.below(5000) as u64 + 1);
+        let _ = audio_samples_io::read_from::<_, i16>(Cursor::new(bytes), &opts);
+    });
+}
+
 /// The Ogg page CRC (polynomial 0x04C11DB7, not reflected), bit by bit.
 #[cfg(feature = "vorbis")]
 fn ogg_crc(data: &[u8]) -> u32 {
@@ -1262,6 +1328,8 @@ fn all_seeds() -> Vec<(Seed, Specific)> {
     seeds.extend(opus_seeds().into_iter().map(|s| (s, opus_specific as Specific)));
     #[cfg(feature = "mp3")]
     seeds.extend(mp3_seeds().into_iter().map(|s| (s, mp3_specific as Specific)));
+    #[cfg(feature = "aac")]
+    seeds.extend(aac_seeds().into_iter().map(|s| (s, aac_specific as Specific)));
     #[cfg(feature = "vorbis")]
     seeds.extend(vorbis_seeds().into_iter().map(|s| (s, vorbis_specific as Specific)));
     seeds
@@ -1713,6 +1781,24 @@ fn writer_fuzz() {
                 &audio.to_format::<i16>(),
                 &WriteOptions::new().format(Format::Mp3),
             );
+        });
+        #[cfg(feature = "aac")]
+        guard(&case, "write aac", || {
+            use audio_samples_io::{Bitrate, Format, WriteOptions};
+            let bitrate = [
+                Bitrate::Constant(0),
+                Bitrate::Constant(u32::MAX),
+                Bitrate::Average(1),
+                Bitrate::Quality(f32::NAN),
+                Bitrate::Quality(1.0),
+                Bitrate::Constant(96_000),
+            ][rng.below(6)];
+            for format in [Format::Mp4, Format::Adts] {
+                let opts = WriteOptions::new().format(format);
+                let _ = audio_samples_io::write_to(Vec::new(), &audio.to_format::<f64>(), &opts);
+                let opts = opts.bitrate(bitrate);
+                let _ = audio_samples_io::write_to(Vec::new(), &audio.to_format::<f32>(), &opts);
+            }
         });
         guard(&case, "write wav options", || {
             let opts = audio_samples_io::WriteOptions::new().buffer_bytes([0, 1, 3, 4096][rng.below(4)]);

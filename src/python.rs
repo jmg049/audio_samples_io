@@ -772,6 +772,26 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    #[test]
+    #[cfg(all(feature = "numpy", feature = "aac"))]
+    fn interleaved_reads_aac() {
+        for (file, format) in [
+            ("resources/ffmpeg_aac_stereo_44100.m4a", crate::Format::Mp4),
+            ("resources/ffmpeg_aac_stereo_44100.aac", crate::Format::Adts),
+        ] {
+            let expected = crate::read::<_, f32>(file)
+                .expect("read")
+                .to_interleaved_vec()
+                .into_vec();
+            let (samples, info) = read_interleaved_with_info::<_, f32>(file).expect("read");
+            assert_eq!(samples.into_vec(), expected);
+            assert_eq!(
+                (info.sample_rate.get(), info.channels, info.file_type),
+                (44_100, 2, format)
+            );
+        }
+    }
+
     /// A stereo 16-bit AIFF file at a temporary path, with its interleaved samples.
     fn aiff_case(name: &str) -> (std::path::PathBuf, Vec<i16>) {
         use audio_samples::{AudioSamples, sample_rate};

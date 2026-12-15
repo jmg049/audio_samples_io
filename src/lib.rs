@@ -30,10 +30,11 @@
 //! | AIFF, AIFF-C | `.aiff`, `.aif`, `.aifc` | Big- and little-endian PCM, 32- and 64-bit float | PCM and float | always |
 //! | Ogg Opus | `.opus`, `.ogg` | Any channel count, at the rate it was written at | Mono or stereo at 8, 12, 16, 24 or 48 kHz, any bit rate | `opus` (default) |
 //! | MP3 | `.mp3`, `.mp2`, `.mp1` | MPEG-1, 2 and 2.5, Layers I, II and III, free format; gapless; length from the Xing, Info or VBRI header; sample-exact seeks; ID3 and APE tags skipped | Layer III, mono or stereo at the nine MPEG rates, constant, average or variable bit rate, with an Info frame and LAME tag for gapless reads | `mp3` (default) |
+//! | AAC in MP4, ADTS | `.m4a`, `.mp4`, `.aac` | AAC-LC up to 93 channels, HE-AAC and HE-AAC v2 with the `he-aac` feature; gapless from MP4; fragmented MP4; the sound of video files; sample-exact seeks | AAC-LC, 1 to 6 or 8 channels at the AAC rates up to 96 kHz, constant bit rate or quality; MP4 records the delay for gapless reads | `aac` (default) |
 //! | Ogg Vorbis | `.ogg`, `.oga` | Any rate and channel count, gapless, chained streams, sample-exact seeking | Any rate, 1 to 255 channels, quality or bit rate; `WriteOptions::codec(Codec::Vorbis)` | `vorbis` (default) |
 //!
-//! [`Format`] also names the containers that later releases add (CAF, Wave64, AU, MP4, ADTS,
-//! Matroska, WavPack, NIST SPHERE, raw PCM); a file in one of them gives
+//! [`Format`] also names the containers that later releases add (CAF, Wave64, AU, Matroska,
+//! WavPack, NIST SPHERE, raw PCM); a file in one of them gives
 //! [`Error::Unsupported`] naming it.
 //!
 //! ## Functions
@@ -91,7 +92,9 @@
 //! | `opus` (default) | Ogg Opus, through the `ruopus` codec |
 //! | `mp3` (default) | MP3, through the `rump3` codec |
 //! | `vorbis` (default) | Ogg Vorbis, through the `ruvorbis` codec |
-//! | `full` | `opus`, `mp3`, `vorbis` and `flac-parallel` |
+//! | `aac` (default) | AAC in MP4 and ADTS, through the `ruaac` codec |
+//! | `he-aac` | Reads HE-AAC and HE-AAC v2 too, and turns on `aac`. Not in `full`: some patents on it may be in force |
+//! | `full` | `opus`, `mp3`, `vorbis`, `aac` and `flac-parallel` |
 //! | `flac-parallel` | Encodes FLAC frames on rayon's global thread pool |
 //! | `numpy` | The `python` module: reads into NumPy arrays |
 //! | `resampling` | `read_and_resample` and core's resampler |
@@ -106,6 +109,8 @@
 // features they need.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "aac")]
+pub mod aac;
 pub mod aiff;
 mod api;
 pub mod error;
@@ -126,6 +131,8 @@ pub mod streaming;
 pub mod traits;
 pub mod types;
 pub mod wav;
+#[cfg(any(feature = "mp3", feature = "aac"))]
+mod window;
 
 use std::any::TypeId;
 use std::io::{Read, Seek, Write};
@@ -142,6 +149,8 @@ pub use audio_samples::operations::ResamplingQuality;
 pub use audio_samples::resample;
 use audio_samples::traits::StandardSample;
 
+#[cfg(feature = "aac")]
+pub use crate::aac::{StreamedAacFile, StreamedAacWriter};
 pub use crate::aiff::{AiffFile, write_aiff};
 pub use crate::api::{
     create_stream, create_stream_to, create_stream_with, info, info_with, open_stream, open_stream_from,
@@ -152,8 +161,8 @@ pub use crate::fastio::{StreamPlan, StreamReader, set_thread_limit, stream_plan,
 pub use crate::flac::{CompressionLevel, StreamedFlacFile, StreamedFlacWriter};
 pub use crate::format::{Codec, Format, ParseFormatError};
 pub use crate::info::{
-    AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, Mp3ChannelMode, Mp3Details, MpegVersion,
-    OpusDetails, VorbisDetails, WavDetails,
+    AacDetails, AiffDetails, AudioInfo, ChannelLayout, FlacDetails, FormatDetails, Mp3ChannelMode, Mp3Details,
+    MpegVersion, OpusDetails, VorbisDetails, WavDetails,
 };
 #[cfg(feature = "mp3")]
 pub use crate::mp3::{StreamedMp3File, StreamedMp3Writer};
