@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.5.1
+
+### Fixed
+
+- Builds on musl targets (`*-linux-musl`). `pthread_t` is a pointer there, and the threaded readers and writers did not compile.
+
 ## 0.5.0
 
 Requires audio_samples 4.0.
