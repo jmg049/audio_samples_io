@@ -1,5 +1,5 @@
-# Formatting, the minimum supported Rust version, clippy, the tests and the NumPy tests on
-# every push to main and every pull request. Clippy runs once per feature set, and every
+# Formatting, the minimum supported Rust version, clippy, the tests, the NumPy tests and a musl
+# build on every push to main and every pull request. Clippy runs once per feature set, and every
 # warning fails the job. Lint levels are set in .cargo/config.toml.
 name: CI
 
@@ -134,3 +134,26 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install numpy
       - run: ./numpy_tests.sh
+
+  # The library on musl, where libc types such as pthread_t differ from glibc. Python's
+  # musllinux wheels build this crate for these targets.
+  musl:
+    name: musl (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --target "${{ matrix.target }}" --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: musl-${{ matrix.target }}
+      - run: cargo clippy --lib --target "${{ matrix.target }}" -- -D warnings
+      - run: cargo clippy --lib --target "${{ matrix.target }}" --features full,he-aac -- -D warnings

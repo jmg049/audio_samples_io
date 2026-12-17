@@ -419,19 +419,21 @@ where
         libc::pthread_attr_setstacksize(&raw mut attr, THREAD_STACK_BYTES);
     }
     for job in &jobs {
-        let mut handle: libc::pthread_t = 0;
+        // `pthread_t` is an integer on glibc and a pointer on musl, so the handle starts uninitialised.
+        let mut handle = mem::MaybeUninit::<libc::pthread_t>::uninit();
         // SAFETY: `start::<F>` matches the argument, and each job outlives its thread: every started
         // thread is joined below, before `jobs` is dropped.
         let result = unsafe {
             libc::pthread_create(
-                &raw mut handle,
+                handle.as_mut_ptr(),
                 &raw const attr,
                 start::<F>,
                 std::ptr::from_ref(job).cast_mut().cast(),
             )
         };
         if result == 0 {
-            handles.push(handle);
+            // SAFETY: pthread_create returned 0, so it wrote the handle.
+            handles.push(unsafe { handle.assume_init() });
         } else {
             inline.push(job.index);
         }
