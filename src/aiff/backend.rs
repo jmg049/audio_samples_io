@@ -19,12 +19,14 @@ pub(crate) struct AiffBackend;
 
 /// A streamed reader over the file behind `src`.
 pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedAiffFile<BufReader<File>>> {
-    StreamedAiffFile::new_with_path(BufReader::new(src.file), src.path.to_path_buf())
+    let (file, path) = src.into_parts()?;
+    StreamedAiffFile::new_with_path(BufReader::new(file), path.to_path_buf())
 }
 
 /// The parsed file behind `src`.
 fn parse(src: Source<'_>) -> Result<AiffFile<'static>> {
-    AiffFile::from_file(src.file, src.path.to_path_buf())
+    let (file, path) = src.into_parts()?;
+    AiffFile::from_file(file, path.to_path_buf())
 }
 
 impl Backend for AiffBackend {

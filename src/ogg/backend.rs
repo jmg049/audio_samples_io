@@ -135,10 +135,13 @@ impl Backend for OggBackend {
     fn open_stream(src: Source<'_>, opts: &ReadOptions) -> Result<StreamedAudioReader<BufReader<File>>> {
         route!(read_route(src.head())?,
             opus => crate::opus::backend::OpusBackend::open_stream(src, opts),
-            vorbis => Ok(StreamedAudioReader::Vorbis(crate::ogg::StreamedVorbisFile::new_with_path(
-                BufReader::new(src.file),
-                src.path.to_path_buf(),
-            )?)),
+            vorbis => {
+                let (file, path) = src.into_parts()?;
+                Ok(StreamedAudioReader::Vorbis(crate::ogg::StreamedVorbisFile::new_with_path(
+                    BufReader::new(file),
+                    path.to_path_buf(),
+                )?))
+            },
         )
     }
 
@@ -230,7 +233,8 @@ mod vorbis {
 
     /// A reader over the file, which the page reader reads in large blocks itself.
     fn open(src: Source<'_>) -> Result<StreamedVorbisFile<File>> {
-        StreamedVorbisFile::new_with_path(src.file, src.path.to_path_buf())
+        let (file, path) = src.into_parts()?;
+        StreamedVorbisFile::new_with_path(file, path.to_path_buf())
     }
 
     pub(super) fn read<T>(src: Source<'_>, opts: &ReadOptions) -> Result<AudioSamples<'static, T>>
@@ -241,9 +245,8 @@ mod vorbis {
             Some((start, end)) => read_stream_range(&mut open(src)?, start, end),
             None => {
                 // The whole file in one read; large files then decode on several threads.
-                let mut src = src;
                 let mut data = Vec::with_capacity(usize::try_from(src.len()?).unwrap_or(0));
-                src.file.read_to_end(&mut data)?;
+                src.into_parts()?.0.read_to_end(&mut data)?;
                 crate::ogg::vorbis::read_all(&data)
             },
         }

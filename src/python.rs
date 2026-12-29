@@ -460,7 +460,7 @@ where
         // SAFETY: the array holds `frames` samples for each of its channels.
         if unsafe {
             crate::flac::parallel::decode_planar_file(
-                &src.file,
+                src.file(),
                 data_start,
                 len,
                 stream_info,

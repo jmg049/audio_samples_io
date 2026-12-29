@@ -49,15 +49,17 @@ fn bitrate(opts: &WriteOptions, channels: u32) -> Result<u32> {
 
 /// A streamed reader over the file behind `src`.
 fn open_buffered_with(src: Source<'_>, opts: &ReadOptions) -> Result<StreamedOpusFile<BufReader<File>>> {
-    StreamedOpusFile::with_options(BufReader::new(src.file), src.path.to_path_buf(), read_options(opts))
+    let (file, path) = src.into_parts()?;
+    StreamedOpusFile::with_options(BufReader::new(file), path.to_path_buf(), read_options(opts))
 }
 
 /// The whole file behind `src`, read into memory.
-fn load(mut src: Source<'_>, opts: &ReadOptions) -> Result<OpusFile> {
+fn load(src: Source<'_>, opts: &ReadOptions) -> Result<OpusFile> {
     let len = usize::try_from(src.len()?).unwrap_or(0);
     let mut data = Vec::with_capacity(len);
-    src.file.read_to_end(&mut data)?;
-    OpusFile::from_bytes_with_options(data, src.path.to_path_buf(), read_options(opts))
+    let (mut file, path) = src.into_parts()?;
+    file.read_to_end(&mut data)?;
+    OpusFile::from_bytes_with_options(data, path.to_path_buf(), read_options(opts))
 }
 
 impl Backend for OpusBackend {

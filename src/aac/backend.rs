@@ -32,7 +32,8 @@ impl<const MP4: bool> AacBackend<MP4> {
     where
         T: StandardSample + 'static,
     {
-        let mut stream = StreamedAacFile::open(src.file, src.path.to_path_buf(), MP4, opts.is_gapless(), true)?;
+        let (file, path) = src.into_parts()?;
+        let mut stream = StreamedAacFile::open(file, path.to_path_buf(), MP4, opts.is_gapless(), true)?;
         if opts.range().is_none()
             && let Some(audio) = stream.read_pieces::<T>()?
         {
@@ -69,9 +70,10 @@ impl<const MP4: bool> Backend for AacBackend<MP4> {
     }
 
     fn open_stream(src: Source<'_>, opts: &ReadOptions) -> Result<StreamedAudioReader<BufReader<File>>> {
+        let (file, path) = src.into_parts()?;
         Ok(StreamedAudioReader::Aac(StreamedAacFile::open(
-            BufReader::new(src.file),
-            src.path.to_path_buf(),
+            BufReader::new(file),
+            path.to_path_buf(),
             MP4,
             opts.is_gapless(),
             false,

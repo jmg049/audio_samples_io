@@ -23,28 +23,29 @@ const MIN_BYTES_PER_THREAD: usize = 256 * 1024;
 /// when the header gives no length, so the result is allocated once; a large file is read into
 /// memory and decoded on several threads. Samples are kept in the file's interleaved order (a
 /// column-major array, as WAV reads give), which saves a pass over them.
-fn read_file<T>(mut src: Source<'_>, opts: &ReadOptions) -> Result<(AudioSamples<'static, T>, crate::BaseAudioInfo)>
+fn read_file<T>(src: Source<'_>, opts: &ReadOptions) -> Result<(AudioSamples<'static, T>, crate::BaseAudioInfo)>
 where
     T: StandardSample + 'static,
 {
     let whole = opts.range().is_none();
     let len = usize::try_from(src.len()?).unwrap_or(usize::MAX);
+    let (mut file, path) = src.into_parts()?;
     if whole && crate::fastio::decode_threads() > 1 && len >= 2 * MIN_BYTES_PER_THREAD {
         let permit = crate::fastio::ThreadsPermit::try_acquire();
         let threads = permit.threads(crate::fastio::decode_threads().min(len / MIN_BYTES_PER_THREAD));
         if threads > 1 {
             let mut bytes = Vec::with_capacity(len);
-            src.file.read_to_end(&mut bytes)?;
+            file.read_to_end(&mut bytes)?;
             let stream = StreamedMp3File::open(
                 Cursor::new(bytes.as_slice()),
-                src.path.to_path_buf(),
+                path.to_path_buf(),
                 opts.is_gapless(),
                 true,
             )?;
             return decode(stream, opts, Some((&bytes, threads)));
         }
     }
-    let stream = StreamedMp3File::open(src.file, src.path.to_path_buf(), opts.is_gapless(), whole)?;
+    let stream = StreamedMp3File::open(file, path.to_path_buf(), opts.is_gapless(), whole)?;
     decode(stream, opts, None)
 }
 
@@ -118,9 +119,10 @@ impl Backend for Mp3Backend {
     }
 
     fn open_stream(src: Source<'_>, opts: &ReadOptions) -> Result<StreamedAudioReader<BufReader<File>>> {
+        let (file, path) = src.into_parts()?;
         Ok(StreamedAudioReader::Mp3(StreamedMp3File::with_options(
-            BufReader::new(src.file),
-            src.path.to_path_buf(),
+            BufReader::new(file),
+            path.to_path_buf(),
             opts,
         )?))
     }

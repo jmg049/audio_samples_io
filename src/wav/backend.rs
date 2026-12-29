@@ -23,7 +23,7 @@ pub(crate) struct WavBackend;
 /// The header of the file behind `src`.
 fn header(src: &Source<'_>) -> Result<crate::AudioInfo> {
     let len = src.len()?;
-    wav_header_from(src.head(), &src.file, len).map(|h| h.info)
+    wav_header_from(src.head(), src.file(), len).map(|h| h.info)
 }
 
 /// The metadata `opts` asks for, or none.
@@ -36,7 +36,7 @@ fn metadata(opts: &WriteOptions) -> std::borrow::Cow<'_, WavMetadata> {
 
 /// A streamed reader over the file behind `src`, buffered by its [`StreamPlan`](crate::StreamPlan).
 pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedWavFile<BufReader<File>>> {
-    let plan = crate::fastio::stream_plan(&src.file);
+    let plan = crate::fastio::stream_plan(src.file());
     // A standard buffered reader passes requests of its capacity and more straight through, so
     // the large buffer of the `StreamPlan` is used only where the plan never reads straight into
     // the caller's memory (off the disk on ext4 and xfs).
@@ -45,11 +45,8 @@ pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedWavFile<BufReader
     } else {
         8 * 1024
     };
-    StreamedWavFile::new_with_len(
-        BufReader::with_capacity(capacity, src.file),
-        src.path.to_path_buf(),
-        plan.len,
-    )
+    let (file, path) = src.into_parts()?;
+    StreamedWavFile::new_with_len(BufReader::with_capacity(capacity, file), path.to_path_buf(), plan.len)
 }
 
 /// A `StreamedWavWriter` that stores samples of type `T`.
@@ -83,13 +80,14 @@ impl Backend for WavBackend {
         T: StandardSample + 'static,
     {
         #[cfg(all(any(unix, windows), target_endian = "little"))]
-        if let Some(read) = crate::wav::wav_file::read_direct::<T>(&src.file, src.head(), src.len()?, opts.range()) {
+        if let Some(read) = crate::wav::wav_file::read_direct::<T>(src.file(), src.head(), src.len()?, opts.range()) {
             return read;
         }
         if let Some((start, end)) = opts.range() {
             return read_stream_range(&mut open_buffered(src)?, start, end);
         }
-        let wav_file = WavFile::from_file(src.file, src.path.to_path_buf())?;
+        let (file, path) = src.into_parts()?;
+        let wav_file = WavFile::from_file(file, path.to_path_buf())?;
         let samples = wav_file.read::<T>()?;
         Ok(samples.into_owned())
     }
@@ -166,7 +164,8 @@ impl Backend for WavBackend {
         }
 
         // General path: type conversion, I24, big-endian, companded and ADPCM data.
-        let wav_file = WavFile::from_file(src.file, src.path.to_path_buf())?;
+        let (file, path) = src.into_parts()?;
+        let wav_file = WavFile::from_file(file, path.to_path_buf())?;
         let info = wav_file.base_info()?;
         let fmt_chunk = wav_file.fmt_chunk();
         if fmt_chunk.format_code().is_adpcm() || fmt_chunk.companding().is_some() {
@@ -236,7 +235,7 @@ where
         offset,
         encoding,
         ..
-    }) = wav_header_from(src.head(), &src.file, len)
+    }) = wav_header_from(src.head(), src.file(), len)
     else {
         return Ok(None);
     };
@@ -254,7 +253,7 @@ where
     // SAFETY: the capacity holds `total_samples` values of T, `byte_count` bytes; they are only
     // read after the read below fills them.
     let bytes = unsafe { std::slice::from_raw_parts_mut(vec.as_mut_ptr().cast::<u8>(), byte_count) };
-    if crate::fastio::read_exact_at(&src.file, offset, bytes).is_err() {
+    if crate::fastio::read_exact_at(src.file(), offset, bytes).is_err() {
         return Ok(None);
     }
     // SAFETY: T is a plain numeric type and the read wrote every byte of the first

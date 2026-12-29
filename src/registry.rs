@@ -29,11 +29,12 @@ pub(crate) const HEAD_LEN: usize = 4096;
 
 /// An open file with its first bytes, ready for a backend to read.
 ///
-/// The file's own position is still at the start: the first bytes were read with a positioned
-/// read, so a backend can wrap the file in a buffered reader as it is.
+/// Positioned reads through [`Source::file`] serve headers and samples. On Windows a positioned
+/// read moves the file's own position, so a backend takes the file to read it from its position
+/// only through [`Source::into_parts`], which puts the position back at the start.
 pub(crate) struct Source<'p> {
     pub(crate) path: &'p Path,
-    pub(crate) file: File,
+    file: File,
     head: [u8; HEAD_LEN],
     head_len: usize,
 }
@@ -54,6 +55,21 @@ impl<'p> Source<'p> {
             head: buf,
             head_len,
         }
+    }
+
+    /// The file, for positioned reads.
+    pub(crate) const fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// The file, at its start, and its path: for reads that start from the file's own position.
+    pub(crate) fn into_parts(self) -> io::Result<(File, &'p Path)> {
+        #[cfg(not(unix))]
+        {
+            let mut file = &self.file;
+            file.seek(SeekFrom::Start(0))?;
+        }
+        Ok((self.file, self.path))
     }
 
     /// The file's first bytes: all of them for a file shorter than [`HEAD_LEN`].
@@ -461,10 +477,30 @@ mod tests {
         let path = std::env::temp_dir().join(format!("asio_registry_sniff_{}.bin", std::process::id()));
         std::fs::write(&path, b"fLaC\0\0\0\x22rest").unwrap();
         let (format, src) = open(&path);
-        let mut src = src.unwrap();
+        let src = src.unwrap();
         assert_eq!(format, Some(Format::Flac));
         assert_eq!(src.head(), b"fLaC\0\0\0\x22rest");
-        assert_eq!(src.file.stream_position().unwrap(), 0);
+        let mut file = src.file();
+        assert_eq!(file.stream_position().unwrap(), 0);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn into_parts_gives_the_file_at_its_start_after_positioned_reads() {
+        let path = std::env::temp_dir().join(format!("asio_registry_rewind_{}.bin", std::process::id()));
+        let bytes: Vec<u8> = (0..20_000u32).map(|i| i as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let (_, src) = open(&path);
+        let src = src.unwrap();
+        let mut reader = src.reader(bytes.len() as u64);
+        reader.seek(SeekFrom::Start(10_000)).unwrap();
+        let mut part = [0u8; 100];
+        reader.read_exact(&mut part).unwrap();
+        assert_eq!(&part[..], &bytes[10_000..10_100]);
+        let (mut file, _) = src.into_parts().unwrap();
+        let mut all = Vec::new();
+        file.read_to_end(&mut all).unwrap();
+        assert_eq!(all, bytes);
         std::fs::remove_file(&path).ok();
     }
 }

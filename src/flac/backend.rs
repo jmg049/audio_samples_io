@@ -41,7 +41,8 @@ fn store(opts: &WriteOptions) -> Result<Store> {
 /// A streamed reader over the file behind `src`.
 pub(crate) fn open_buffered(src: Source<'_>) -> Result<StreamedFlacFile<BufReader<File>>> {
     let len = src.len()?;
-    let mut flac = StreamedFlacFile::new_with_path(BufReader::new(src.file), src.path.to_path_buf())?;
+    let (file, path) = src.into_parts()?;
+    let mut flac = StreamedFlacFile::new_with_path(BufReader::new(file), path.to_path_buf())?;
     flac.set_bitrate_from_len(len);
     Ok(flac)
 }
@@ -63,7 +64,8 @@ impl Backend for FlacBackend {
         if let Some((start, end)) = opts.range() {
             return read_stream_range(&mut open_buffered(src)?, start, end);
         }
-        let flac_file = FlacFile::from_file(src.file, src.path.to_path_buf())?;
+        let (file, path) = src.into_parts()?;
+        let flac_file = FlacFile::from_file(file, path.to_path_buf())?;
         let samples = flac_file.read::<T>()?;
         Ok(samples.into_owned())
     }
@@ -136,7 +138,8 @@ impl Backend for FlacBackend {
     where
         T: StandardSample + 'static,
     {
-        let flac_file = FlacFile::from_file(src.file, src.path.to_path_buf())?;
+        let (file, path) = src.into_parts()?;
+        let flac_file = FlacFile::from_file(file, path.to_path_buf())?;
         let mut info = flac_file.base_info()?;
         // A stream cut short holds fewer frames than STREAMINFO says: the decoded samples count.
         let audio = flac_file.read::<T>()?;
