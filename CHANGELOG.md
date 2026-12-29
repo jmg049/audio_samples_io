@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.5.2
+
+### Changed
+
+- `wav::FormatCode` parses from a string with `FromStr` (`"pcm".parse::<FormatCode>()`) instead of `TryFrom<&str>`.
+
+### Fixed
+
+- On Windows, reading a file through the NumPy path (as `audio_samples_python` does) started past the file's first bytes for every format but WAV, so Ogg Opus, Ogg Vorbis, MP3, AAC and some FLAC and AIFF reads failed or decoded the wrong data. A positioned read moves the file position there; the file is now rewound before a format reads on from its position.
+
 ## 0.5.1
 
 ### Fixed

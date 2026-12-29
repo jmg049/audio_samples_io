@@ -1,6 +1,6 @@
 [package]
 name = "audio_samples_io"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Jack Geraghty <jgeraghty049@gmail.com>"]
