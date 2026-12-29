@@ -164,10 +164,10 @@ impl From<FormatCode> for u16 {
     }
 }
 
-impl TryFrom<&str> for FormatCode {
-    type Error = ();
+impl std::str::FromStr for FormatCode {
+    type Err = ();
 
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "pcm" | "PCM" => Ok(FormatCode::Pcm),
             "float" | "ieee" | "IEEE" => Ok(FormatCode::IeeeFloat),
